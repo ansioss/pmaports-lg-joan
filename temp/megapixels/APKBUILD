@@ -6,7 +6,7 @@
 pkgname=megapixels
 _pkgver=2.1.0
 pkgver=9999$_pkgver
-pkgrel=0
+pkgrel=1
 pkgdesc="GTK+4 camera app for mobile devices"
 url="https://gitlab.com/megapixels-org/Megapixels"
 # s390x: doubt anyone would use a mainframe to take photosj
@@ -45,6 +45,6 @@ package() {
 }
 
 sha512sums="
-829f12598244385a1fce04b343de3354c68f2d377d68b8ae130d4c9a188744ba52387749f4d462529db7bf9c25cfc391545f91c0531f7e81200311b2fd516dcb  0001-survive-preview-redraw-after-egl-teardown.patch
+a51bbb967c592d90c4e4e59e119a442635d53acfdd1abe1bacbd0e1252657b36a277c081ce483eaf6dbee76fe3e9b01e67d829f596e796038f8a347099958ade  0001-survive-preview-redraw-after-egl-teardown.patch
 0269e3d119abe3ae9a2a69e6796329429a8b54e8bb3f4928c62a54cef5c665abb152d55f0d9d07ab53cd81b397b0d7e81b3a1dff0f6f1b15a2713d5c0e193c88  Megapixels-2.1.0.tar.bz2
 "
