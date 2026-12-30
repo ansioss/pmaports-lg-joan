@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+// SPDX-License-Identifier: MIT
+// Allow single-owner wheel/plugdev sessions on mobile touch UIs to manage Wi-Fi
+// connections and trigger clean reboot/power-off from the Plasma Mobile power
+// menu (including when a developer Wi-Fi SSH session is concurrently open).
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 &&
+        (subject.isInGroup("wheel") || subject.isInGroup("network") || subject.isInGroup("plugdev"))) {
+        return polkit.Result.YES;
+    }
+    if ((action.id === "org.freedesktop.login1.reboot" ||
+         action.id === "org.freedesktop.login1.reboot-multiple-sessions" ||
+         action.id === "org.freedesktop.login1.power-off" ||
+         action.id === "org.freedesktop.login1.power-off-multiple-sessions") &&
+        (subject.isInGroup("wheel") || subject.isInGroup("plugdev"))) {
+        return polkit.Result.YES;
+    }
+});

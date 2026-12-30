@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Pre-faults hot Qt6/KF6/Mesa-FD540/Firefox libraries into LPDDR4X page cache
+# at idle I/O priority (Linux equivalent of Android Zygote library prewarming).
+import glob, os
+
+PATHS = [
+    "/usr/lib/libQt6Core.so*",
+    "/usr/lib/libQt6Gui.so*",
+    "/usr/lib/libQt6Qml.so*",
+    "/usr/lib/libQt6Quick*.so*",
+    "/usr/lib/libQt6WaylandClient.so*",
+    "/usr/lib/libKF6*.so*",
+    "/usr/lib/libgallium*.so*",
+    "/usr/lib/libvulkan_freedreno.so*",
+    "/usr/lib/libfreetype.so*",
+    "/usr/lib/libfontconfig.so*",
+    "/usr/lib/firefox-esr/libxul.so",
+    "/usr/lib/firefox-esr/omni.ja",
+    "/usr/bin/systemsettings",
+    "/usr/bin/plasma-settings",
+    "/usr/bin/konsole",
+    "/usr/bin/qmlkonsole",
+    "/lib/libexec/kscreenlocker_greet",
+    "/lib/libexec/kscreenlocker_worker",
+]
+
+POSIX_FADV_WILLNEED = 3
+for pat in PATHS:
+    for p in glob.glob(pat):
+        if os.path.isfile(p) and not os.path.islink(p):
+            try:
+                fd = os.open(p, os.O_RDONLY)
+                size = os.fstat(fd).st_size
+                os.posix_fadvise(fd, 0, size, POSIX_FADV_WILLNEED)
+                os.close(fd)
+            except OSError:
+                pass

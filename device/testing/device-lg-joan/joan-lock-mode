@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Switch LG V30 lockscreen between gesture-only ("swipe") and PIN/password ("pin").
+set -eu
+USER_NAME=${2:-${SUDO_USER:-$(id -un)}}
+case "${1:-status}" in
+	swipe)
+		id "$USER_NAME" >/dev/null
+		groupadd -r nopasswdlogin 2>/dev/null || true
+		gpasswd -a "$USER_NAME" nopasswdlogin >/dev/null
+		id -nG "$USER_NAME" | tr " " "\n" | grep -qx "nopasswdlogin" || {
+			echo "joan-lock-mode: ERROR: failed to add $USER_NAME to nopasswdlogin" >&2
+			exit 1
+		}
+		echo "Lockscreen mode for $USER_NAME: swipe (gesture only, sudo PIN preserved)"
+		;;
+	pin|password)
+		id "$USER_NAME" >/dev/null
+		if id -nG "$USER_NAME" | tr " " "\n" | grep -qx "nopasswdlogin"; then
+			gpasswd -d "$USER_NAME" nopasswdlogin >/dev/null
+		fi
+		if id -nG "$USER_NAME" | tr " " "\n" | grep -qx "nopasswdlogin"; then
+			echo "joan-lock-mode: ERROR: failed to remove $USER_NAME from nopasswdlogin" >&2
+			exit 1
+		fi
+		echo "Lockscreen mode for $USER_NAME: pin/password required"
+		;;
+	status)
+		if id -nG "$USER_NAME" 2>/dev/null | tr " " "\n" | grep -qx "nopasswdlogin"; then
+			echo "swipe"
+		else
+			echo "pin"
+		fi
+		;;
+	*)
+		echo "Usage: joan-lock-mode {swipe|pin|status} [username]" >&2
+		exit 1
+		;;
+esac

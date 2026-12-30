@@ -5,3 +5,21 @@ enable neard.service
 
 # SM sensors: serve LG's registry over QRTR so SLPI can publish Sensor Manager.
 enable sns-reg.service
+
+# Graceful WCN3990 Wi-Fi, IPA v3.1 & MPSS teardown before rmtfs stops on shutdown.
+enable joan-qcom-shutdown.service
+
+# Battery charge threshold & hardware USB bypass controller (awake-only timer).
+enable joan-charge-limit.timer
+
+# Weekly UFS hardware UNMAP / TRIM maintenance.
+enable joan-fstrim.timer
+
+# Hold logind sleep lock during active ALSA playback so Wi-Fi stays up.
+enable joan-audio-inhibit.service
+
+# Instant touch, power-button & volume-key CPU/GPU responsiveness booster.
+enable joan-touch-boost.service
+
+# Idle-I/O LPDDR4X page-cache preloader for Qt6/KF6/Mesa/Firefox libraries.
+enable joan-app-preload.service

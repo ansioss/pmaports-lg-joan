@@ -1,0 +1,72 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Hold a systemd-logind sleep/idle inhibitor whenever any ALSA playback PCM is
+# RUNNING (unless INHIBIT_SUSPEND_ON_AUDIO=0 in /etc/joan-dap.conf).
+# Prevents logind from emitting PrepareForSleep(true) -- which would otherwise
+# cause NetworkManager to tear down Wi-Fi every 15 min during streaming before
+# systemd-suspend.service's ExecCondition runs.
+set -eu
+
+CONF=/etc/joan-dap.conf
+inh_pid=""
+grace=0
+
+release_inhibitor() {
+	if [ -n "$inh_pid" ]; then
+		kill "$inh_pid" 2>/dev/null || true
+		wait "$inh_pid" 2>/dev/null || true
+		inh_pid=""
+	fi
+}
+
+cleanup() {
+	release_inhibitor
+	exit 0
+}
+
+trap cleanup EXIT INT TERM HUP
+
+audio_guard_enabled() {
+	if [ -e /run/joan-force-suspend ]; then
+		return 1
+	fi
+	if [ -r "$CONF" ] && grep -qx 'INHIBIT_SUSPEND_ON_AUDIO=0' "$CONF"; then
+		return 1
+	fi
+	return 0
+}
+
+alsa_playback_running() {
+	for st in /proc/asound/card*/pcm*p/sub*/status; do
+		[ -r "$st" ] || continue
+		if grep -q '^state: RUNNING' "$st" 2>/dev/null; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+while :; do
+	if audio_guard_enabled && alsa_playback_running; then
+		grace=3
+		if [ -z "$inh_pid" ] || ! kill -0 "$inh_pid" 2>/dev/null; then
+			release_inhibitor
+			systemd-inhibit \
+				--what=sleep \
+				--who="LG V30 Hi-Fi DAP" \
+				--why="Active ALSA audio playback" \
+				--mode=block \
+				sleep 2147483647 &
+			inh_pid=$!
+		fi
+	elif [ -n "$inh_pid" ]; then
+		if [ "$grace" -gt 0 ]; then
+			grace=$((grace - 1))
+		fi
+		if [ "$grace" -le 0 ]; then
+			release_inhibitor
+		fi
+	fi
+	sleep 2
+done

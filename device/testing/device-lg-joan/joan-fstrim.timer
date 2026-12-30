@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly UFS TRIM timer for LG V30 (joan)
+
+[Timer]
+OnCalendar=weekly
+AccuracySec=1h
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

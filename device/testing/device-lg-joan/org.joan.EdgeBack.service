@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.joan.EdgeBack
+Exec=/usr/libexec/joan-edge-backd
+SystemdService=joan-edge-back.service

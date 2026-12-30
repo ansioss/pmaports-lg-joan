@@ -1,0 +1,14 @@
+[Unit]
+Description=LG V30 Graceful WCN3990 Wi-Fi, IPA and MPSS Modem Shutdown
+After=basic.target rmtfs.service tqftpserv.service sns-reg.service
+Before=NetworkManager.service wpa_supplicant.service ModemManager.service joan-imsd.service lg-joan-cellular-data.service multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/libexec/joan-qcom-shutdown
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

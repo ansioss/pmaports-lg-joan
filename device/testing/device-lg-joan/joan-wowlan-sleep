@@ -1,0 +1,46 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# LG V30 (joan) system-sleep hook:
+# 1. Explicitly arms (WOWLAN=1) or disarms (WOWLAN=0) magic-packet WoWLAN before
+#    s2idle so cfg80211 keeps WLAN associated cleanly across suspend.
+# 2. Delegates pre-sleep and post-resume battery charge threshold enforcement
+#    to /usr/bin/joan-charge-limit under a single shared flock (/run/joan-charge-limit.lock).
+
+CONF=/etc/joan-dap.conf
+WOWLAN=1
+
+if [ -r "$CONF" ]; then
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			WOWLAN=0) WOWLAN=0 ;;
+			WOWLAN=1) WOWLAN=1 ;;
+		esac
+	done <"$CONF"
+fi
+
+case "${1:-}" in
+	pre)
+		if command -v iw >/dev/null 2>&1; then
+			for p in /sys/class/ieee80211/*; do
+				[ -e "$p" ] || continue
+				phy=$(basename "$p")
+				if [ "$WOWLAN" = 1 ]; then
+					iw "$phy" wowlan enable magic-packet >/dev/null 2>&1 || true
+				else
+					iw "$phy" wowlan disable >/dev/null 2>&1 || true
+				fi
+			done
+		fi
+
+		if [ -x /usr/bin/joan-charge-limit ]; then
+			/usr/bin/joan-charge-limit pre-sleep >/dev/null 2>&1 || true
+		fi
+		;;
+	post)
+		if [ -x /usr/bin/joan-charge-limit ]; then
+			/usr/bin/joan-charge-limit apply >/dev/null 2>&1 || true
+		fi
+		;;
+esac
+exit 0

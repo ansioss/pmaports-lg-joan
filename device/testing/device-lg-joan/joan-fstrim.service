@@ -1,0 +1,8 @@
+[Unit]
+Description=Trim mounted UFS filesystems on LG V30 (joan)
+ConditionVirtualization=no
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/fstrim -av
+IOSchedulingClass=idle

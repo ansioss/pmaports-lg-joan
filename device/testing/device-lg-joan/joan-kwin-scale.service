@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Set default 4x logical scale on LG V30 1440x2880 OLED
+ConditionUser=!greetd
+After=plasma-kwin_wayland.service
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/joan-kwin-scale
+
+[Install]
+WantedBy=graphical-session.target

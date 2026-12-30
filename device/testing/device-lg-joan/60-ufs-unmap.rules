@@ -1,0 +1,3 @@
+# Enable native SCSI UNMAP (hardware TRIM / discard) on the MSM8998 internal
+# UFS 2.1 LUNs (1da4000.ufshc); Linux defaults UFS provisioning_mode to "full".
+ACTION=="add|change", SUBSYSTEM=="scsi_disk", KERNELS=="1da4000.ufshc", ATTR{provisioning_mode}="unmap"

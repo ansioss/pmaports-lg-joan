@@ -1,0 +1,62 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Assemble zero-conflict Plasma Mobile 6.8 shell overlay under
+# /usr/share/joan-plasma/, apply the MPRIS QRC fix on libmobileshellplugin.so,
+# and wire optional swipe-only lock mode support in /etc/pam.d/kde via group
+# nopasswdlogin. Use real file copies rather than symlinks so KPackage
+# canonicalFilePath() stays inside org.kde.plasma.mobileshell, and never apply
+# file capabilities (setcap) to /usr/bin/kwin_wayland because AT_SECURE=1 causes
+# libdbus to ignore DBUS_SESSION_BUS_ADDRESS (breaking org.kde.kglobalaccel).
+set -eu
+
+SRC_SHELL="/usr/share/plasma/shells/org.kde.plasma.mobileshell"
+OVR_LOCK="/usr/share/joan-plasma/plasma-lockscreen"
+DST_SHELL="/usr/share/joan-plasma/plasma/shells/org.kde.plasma.mobileshell"
+
+if [ -d "$SRC_SHELL" ] && [ -d "$OVR_LOCK" ]; then
+	rm -rf "$DST_SHELL"
+	mkdir -p "$(dirname "$DST_SHELL")"
+	cp -a "$SRC_SHELL" "$DST_SHELL"
+	mkdir -p "$DST_SHELL/contents/lockscreen"
+	cp -af "$OVR_LOCK"/* "$DST_SHELL/contents/lockscreen/"
+fi
+
+if [ -x /usr/libexec/joan-fix-plasma-mpris ]; then
+	/usr/libexec/joan-fix-plasma-mpris >/dev/null 2>&1 || true
+fi
+
+if command -v setcap >/dev/null 2>&1 && [ -f /usr/bin/kwin_wayland ]; then
+	setcap -r /usr/bin/kwin_wayland 2>/dev/null || true
+fi
+
+if command -v groupadd >/dev/null 2>&1; then
+	groupadd -r nopasswdlogin 2>/dev/null || true
+fi
+
+# Ensure UID 10000 belongs to plugdev so joan-edge-backd can open /dev/uinput.
+u10000=$(getent passwd 10000 2>/dev/null | cut -d: -f1 || true)
+if [ -n "$u10000" ] && command -v gpasswd >/dev/null 2>&1; then
+	gpasswd -a "$u10000" plugdev >/dev/null 2>&1 || true
+fi
+
+# Idempotently add nopasswdlogin hook to /etc/pam.d/kde (for joan-lock-mode)
+# and fast-fail /etc/pam.d/kde-fingerprint (no fprintd driver on FPC1022).
+if [ -f /etc/pam.d/kde ] && ! grep -q "nopasswdlogin" /etc/pam.d/kde; then
+	tmp="/etc/pam.d/.kde.joan.$$"
+	{
+		printf '#%%PAM-1.0\nauth      sufficient pam_succeed_if.so user ingroup nopasswdlogin\n'
+		grep -v '^#%PAM' /etc/pam.d/kde
+	} >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" /etc/pam.d/kde || rm -f "$tmp"
+fi
+
+if [ ! -f /etc/pam.d/kde-fingerprint ] || grep -q "fprintd" /etc/pam.d/kde-fingerprint 2>/dev/null; then
+	cat >/etc/pam.d/kde-fingerprint <<'EOF'
+#%PAM-1.0
+auth      requisite pam_deny.so
+account   requisite pam_deny.so
+password  requisite pam_deny.so
+session   requisite pam_deny.so
+EOF
+	chmod 0644 /etc/pam.d/kde-fingerprint
+fi

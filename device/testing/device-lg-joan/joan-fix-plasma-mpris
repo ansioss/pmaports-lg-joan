@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Fixes upstream Plasma Mobile 6.8 MediaControlsSource.qml QRC bug where the
+# legacy Plasma-5 multiplexer filter (source_row !== 0 / index + 1) hides the
+# first active MPRIS player in Plasma 6.8 Mpris2Model.
+import os, tempfile
+
+TARGET = "/usr/lib/qt6/qml/org/kde/plasma/private/mobileshell/libmobileshellplugin.so"
+if os.path.isfile(TARGET):
+    data = open(TARGET, "rb").read()
+    orig = data
+    old1 = b"return source_row !== 0;"
+    new1 = b"return source_row >=  0;"
+    old2 = b"baseMpris2Model.currentIndex = index + 1;"
+    new2 = b"baseMpris2Model.currentIndex = index + 0;"
+    assert len(old1) == len(new1) and len(old2) == len(new2)
+    if old1 in data:
+        data = data.replace(old1, new1, 1)
+    if old2 in data:
+        data = data.replace(old2, new2, 1)
+    if data != orig:
+        d = os.path.dirname(TARGET)
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".libmobileshell.")
+        os.write(fd, data)
+        os.fchmod(fd, 0o755)
+        os.close(fd)
+        os.replace(tmp, TARGET)
+        print("Patched MediaControlsSource QRC in", TARGET)
+    else:
+        print("Already patched:", TARGET)

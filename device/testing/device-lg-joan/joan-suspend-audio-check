@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# ExecCondition helper for systemd-suspend.service: skip suspend (exit 1)
+# whenever any ALSA playback subdevice is actively RUNNING.
+# Touch /run/joan-force-suspend to bypass this check for an explicit test.
+[ -e /run/joan-force-suspend ] && exit 0
+
+if [ -r /etc/joan-dap.conf ] && grep -qx 'INHIBIT_SUSPEND_ON_AUDIO=0' /etc/joan-dap.conf; then
+	exit 0
+fi
+
+for st in /proc/asound/card*/pcm*p/sub*/status; do
+	[ -r "$st" ] || continue
+	if grep -q '^state: RUNNING' "$st" 2>/dev/null; then
+		echo "joan-suspend-audio-check: active ALSA playback ($st), skipping suspend."
+		exit 1
+	fi
+done
+
+exit 0

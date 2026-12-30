@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "AnsiOSS"
+            }
+        ],
+        "Description": "Android-style left and right touch screen edge swipe for Back",
+        "Icon": "go-previous",
+        "Id": "joan-edge-back",
+        "License": "MIT",
+        "Name": "Edge Swipe Back Gesture",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "javascript"
+}

@@ -1,0 +1,275 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Battery charge-threshold & hardware USB power-path bypass controller for the
+# LG V30 (PMI8998 SMB2 charger "pmi8998-charger" + fuel gauge "qcom-battery").
+set -eu
+
+CONF=/etc/joan-dap.conf
+LOCK=/run/joan-charge-limit.lock
+EMERGENCY_FLOOR_PCT=15
+CHARGE_STOP_PCT=80
+CHARGE_START_PCT=75
+BYPASS_FORCE=0
+INHIBIT_SUSPEND_ON_AUDIO=1
+WOWLAN=1
+BLACKLIST_VENUS=0
+USE_FTM_MAC=1
+
+cmd=${1:-apply}
+
+die() {
+	printf 'joan-charge-limit: %s\n' "$*" >&2
+	exit 1
+}
+
+pct() {
+	case "$1" in
+		[0-9]|[1-9][0-9]|100) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+flag01() {
+	case "$1" in
+		0|1) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+load_conf() {
+	[ -r "$CONF" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			''|'#'*) ;;
+			CHARGE_STOP_PCT=*) CHARGE_STOP_PCT=${line#*=} ;;
+			CHARGE_START_PCT=*) CHARGE_START_PCT=${line#*=} ;;
+			BYPASS_FORCE=*) BYPASS_FORCE=${line#*=} ;;
+			INHIBIT_SUSPEND_ON_AUDIO=*) INHIBIT_SUSPEND_ON_AUDIO=${line#*=} ;;
+			WOWLAN=*) WOWLAN=${line#*=} ;;
+			BLACKLIST_VENUS=*) BLACKLIST_VENUS=${line#*=} ;;
+			USE_FTM_MAC=*) USE_FTM_MAC=${line#*=} ;;
+			*) ;;
+		esac
+	done <"$CONF"
+}
+
+sanitize_conf() {
+	pct "$CHARGE_STOP_PCT" && [ "$CHARGE_STOP_PCT" -ge 40 ] || CHARGE_STOP_PCT=80
+	pct "$CHARGE_START_PCT" && [ "$CHARGE_START_PCT" -ge 20 ] || CHARGE_START_PCT=75
+	[ "$CHARGE_START_PCT" -lt "$CHARGE_STOP_PCT" ] || CHARGE_START_PCT=$((CHARGE_STOP_PCT - 5))
+	flag01 "$BYPASS_FORCE" || BYPASS_FORCE=0
+	flag01 "$INHIBIT_SUSPEND_ON_AUDIO" || INHIBIT_SUSPEND_ON_AUDIO=1
+	flag01 "$WOWLAN" || WOWLAN=1
+	flag01 "$BLACKLIST_VENUS" || BLACKLIST_VENUS=0
+	flag01 "$USE_FTM_MAC" || USE_FTM_MAC=1
+}
+
+valid_strict() {
+	pct "$CHARGE_STOP_PCT" && pct "$CHARGE_START_PCT" &&
+		[ "$CHARGE_STOP_PCT" -ge 40 ] && [ "$CHARGE_START_PCT" -ge 20 ] &&
+		[ "$CHARGE_START_PCT" -lt "$CHARGE_STOP_PCT" ] || die 'invalid thresholds (need 40..100 stop and 20..<stop start)'
+	flag01 "$BYPASS_FORCE" && flag01 "$INHIBIT_SUSPEND_ON_AUDIO" &&
+		flag01 "$WOWLAN" && flag01 "$BLACKLIST_VENUS" &&
+		flag01 "$USE_FTM_MAC" || die 'invalid boolean flag'
+}
+
+if [ "$cmd" != status ] && [ "${JOAN_CHARGE_LOCK_HELD:-0}" != 1 ] && command -v flock >/dev/null 2>&1; then
+	exec 9>"$LOCK"
+	flock -w 10 9 || die 'lock unavailable'
+fi
+
+load_conf
+sanitize_conf
+
+save_conf() (
+	valid_strict
+	t=$(mktemp "$CONF.XXXXXX") || exit 1
+	trap 'rm -f "$t"' EXIT
+	trap 'exit 1' HUP INT TERM
+	cat >"$t" <<EOF || exit 1
+# LG V30 (H930) Hi-Fi DAP Power & Battery Protection Configuration
+CHARGE_STOP_PCT=$CHARGE_STOP_PCT
+CHARGE_START_PCT=$CHARGE_START_PCT
+BYPASS_FORCE=$BYPASS_FORCE
+INHIBIT_SUSPEND_ON_AUDIO=$INHIBIT_SUSPEND_ON_AUDIO
+WOWLAN=$WOWLAN
+BLACKLIST_VENUS=$BLACKLIST_VENUS
+USE_FTM_MAC=$USE_FTM_MAC
+EOF
+	chmod 0644 "$t" || exit 1
+	mv -f "$t" "$CONF" || exit 1
+	trap - EXIT
+)
+
+find_chg() {
+	for d in /sys/class/power_supply/pmi8998-charger \
+		 /sys/class/power_supply/pmi8998_charger \
+		 /sys/class/power_supply/*charger*; do
+		if [ -f "$d/charge_behaviour" ]; then
+			printf '%s\n' "$d"
+			return 0
+		fi
+	done
+	return 1
+}
+
+find_fg() {
+	for d in /sys/class/power_supply/qcom-battery \
+		 /sys/class/power_supply/*; do
+		[ -f "$d/capacity" ] || continue
+		[ "$(cat "$d/type" 2>/dev/null || true)" = "Battery" ] || continue
+		printf '%s\n' "$d"
+		return 0
+	done
+	return 1
+}
+
+cur_behaviour() {
+	raw=$(cat "$1/charge_behaviour" 2>/dev/null) || return 1
+	case "$raw" in
+		*'[inhibit-charge]'*|inhibit-charge) printf 'inhibit-charge\n' ;;
+		*'[auto]'*|auto) printf 'auto\n' ;;
+		*) return 1 ;;
+	esac
+}
+
+do_apply() {
+	mode=${1:-runtime}
+	chg=$(find_chg) || { printf 'joan-charge-limit: charger with charge_behaviour not ready\n' >&2; return 0; }
+	cur=$(cur_behaviour "$chg") || die 'cannot read charge_behaviour'
+	fg=$(find_fg || true)
+	cap=""
+	if [ -n "$fg" ] && [ -r "$fg/capacity" ]; then
+		c=$(cat "$fg/capacity" 2>/dev/null || true)
+		pct "$c" && cap=$c
+	fi
+
+	# A charge_control_end_threshold below 100 (KDE Charge Limit slider, UPower)
+	# makes pmi8998_fg enforce its own hysteresis and re-assert it on every
+	# charger event. Yield to the kernel policy whenever kend < 100 and keep
+	# only the 15% brownout floor and explicit BYPASS_FORCE.
+	kend=""
+	if [ -n "$fg" ] && [ -r "$fg/charge_control_end_threshold" ]; then
+		k=$(cat "$fg/charge_control_end_threshold" 2>/dev/null || true)
+		pct "$k" && kend=$k
+	fi
+
+	# Safety floor: never inhibit charging at or below 15% SoC (prevents deep-discharge brownout).
+	if [ -n "$cap" ] && [ "$cap" -le "$EMERGENCY_FLOOR_PCT" ]; then
+		want=auto
+	elif [ "$BYPASS_FORCE" = 1 ] && [ -n "$cap" ]; then
+		want=inhibit-charge
+	elif [ -n "$kend" ] && [ "$kend" -lt 100 ]; then
+		return 0
+	elif [ "$CHARGE_STOP_PCT" = 100 ]; then
+		want=auto
+	else
+		[ -n "$cap" ] || { printf 'joan-charge-limit: fuel gauge qcom-battery not ready\n' >&2; return 0; }
+		online=$(cat "$chg/online" 2>/dev/null) || die 'USB online status unreadable'
+		case "$online" in 0|1) ;; *) die 'invalid USB online status' ;; esac
+
+		if [ "$mode" = pre_sleep ]; then
+			# Before entering s2idle on USB, inhibit autonomous PMIC charging if >= start threshold.
+			if [ "$online" = 1 ] && [ "$cap" -ge "$CHARGE_START_PCT" ]; then
+				want=inhibit-charge
+			elif [ "$cap" -lt "$CHARGE_START_PCT" ]; then
+				want=auto
+			else
+				return 0
+			fi
+		else
+			if [ "$cap" -le "$CHARGE_START_PCT" ]; then
+				want=auto
+			elif [ "$online" = 1 ] && [ "$cap" -ge "$CHARGE_STOP_PCT" ]; then
+				want=inhibit-charge
+			else
+				return 0
+			fi
+		fi
+	fi
+
+	[ "$cur" = "$want" ] && return 0
+	printf '%s\n' "$want" >"$chg/charge_behaviour" || die 'sysfs write to charge_behaviour failed'
+	[ "$(cur_behaviour "$chg")" = "$want" ] || die 'sysfs charge_behaviour readback mismatch'
+}
+
+do_status() {
+	chg=$(find_chg || true)
+	fg=$(find_fg || true)
+	printf 'Config (%s): stop=%s%% start=%s%% floor=%s%% bypass_force=%s audio_guard=%s wowlan=%s blacklist_venus=%s\n' \
+		"$CONF" "$CHARGE_STOP_PCT" "$CHARGE_START_PCT" "$EMERGENCY_FLOOR_PCT" "$BYPASS_FORCE" \
+		"$INHIBIT_SUSPEND_ON_AUDIO" "$WOWLAN" "$BLACKLIST_VENUS"
+	if [ -n "$fg" ] && [ -r "$fg/capacity" ]; then
+		printf 'Battery (%s): capacity=%s%% status=%s voltage_uV=%s current_uA=%s\n' \
+			"$fg" \
+			"$(cat "$fg/capacity" 2>/dev/null || echo '?')" \
+			"$(cat "$fg/status" 2>/dev/null || echo '?')" \
+			"$(cat "$fg/voltage_now" 2>/dev/null || echo '?')" \
+			"$(cat "$fg/current_now" 2>/dev/null || echo '?')"
+	fi
+	if [ -n "$chg" ] && [ -r "$chg/charge_behaviour" ]; then
+		printf 'Charger (%s): online=%s behaviour=%s status=%s\n' \
+			"$chg" \
+			"$(cat "$chg/online" 2>/dev/null || echo '?')" \
+			"$(cat "$chg/charge_behaviour" 2>/dev/null || echo '?')" \
+			"$(cat "$chg/status" 2>/dev/null || echo '?')"
+	fi
+}
+
+case "$cmd" in
+	apply)
+		do_apply runtime
+		exit 0
+		;;
+	pre-sleep)
+		do_apply pre_sleep
+		exit 0
+		;;
+	status)
+		do_status
+		exit 0
+		;;
+	bypass)
+		BYPASS_FORCE=1
+		;;
+	full)
+		BYPASS_FORCE=0
+		CHARGE_STOP_PCT=100
+		CHARGE_START_PCT=95
+		;;
+	limit)
+		[ "$#" -le 3 ] || die 'usage: limit <stop 40..100> [start < stop]'
+		stop_arg=${2:-80}
+		pct "$stop_arg" || die 'invalid stop percentage'
+		start_arg=${3:-$((stop_arg - 5))}
+		pct "$start_arg" || die 'invalid start percentage'
+		CHARGE_STOP_PCT=$stop_arg
+		CHARGE_START_PCT=$start_arg
+		BYPASS_FORCE=0
+		valid_strict
+		;;
+	*)
+		die 'usage: apply | pre-sleep | status | bypass | full | limit <stop 40..100> [start]'
+		;;
+esac
+
+sync_kernel_thresholds() {
+	fg=$(find_fg || true)
+	[ -n "$fg" ] && [ -w "$fg/charge_control_end_threshold" ] || return 0
+	cur_end=$(cat "$fg/charge_control_end_threshold" 2>/dev/null || echo 100)
+	if [ "$CHARGE_STOP_PCT" -gt "${cur_end:-100}" ]; then
+		printf '%s\n' "$CHARGE_STOP_PCT" >"$fg/charge_control_end_threshold" 2>/dev/null || true
+		printf '%s\n' "$CHARGE_START_PCT" >"$fg/charge_control_start_threshold" 2>/dev/null || true
+	else
+		printf '%s\n' "$CHARGE_START_PCT" >"$fg/charge_control_start_threshold" 2>/dev/null || true
+		printf '%s\n' "$CHARGE_STOP_PCT" >"$fg/charge_control_end_threshold" 2>/dev/null || true
+	fi
+}
+
+save_conf || die 'cannot persist configuration'
+if [ "$cmd" = full ] || [ "$cmd" = limit ]; then
+	sync_kernel_thresholds
+fi
+do_apply runtime
+do_status

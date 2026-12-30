@@ -26,8 +26,9 @@ deviceinfo_flash_offset_tags="0x00000100"
 deviceinfo_flash_pagesize="4096"
 
 # Mainline kernel options
-deviceinfo_dtb="qcom/msm8998-lg-joan"
+deviceinfo_dtb="qcom/msm8998-lg-joan-h932"
 deviceinfo_append_dtb="true"
+deviceinfo_initfs_compression="zstd:best"
 
 # USB gadget IDs — do NOT use the pmOS default 18d1:d001.
 # lsusb maps 18d1:d001 to "Nexus 4 (fastboot)", so a running pmOS gadget

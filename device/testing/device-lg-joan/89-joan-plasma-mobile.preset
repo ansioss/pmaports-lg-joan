@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# KDE Plasma Mobile 6.8 powerDevil owns KEY_POWER directly (PowerButtonAction=128);
+# hkdm races it and causes double-toggle blanking. Desktop print/tuning daemons
+# waste LPDDR4X on a handheld DAP. Never disable rmtfs or tqftpserv (WCN3990 PD).
+disable hkdm.service
+disable cups.service
+disable cups.socket
+disable cups.path
+disable tuned.service

@@ -1,0 +1,10 @@
+[Unit]
+Description=LG V30 Battery Charge Limit and USB Bypass Controller
+After=local-fs.target
+Conflicts=shutdown.target
+Before=shutdown.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/joan-charge-limit apply

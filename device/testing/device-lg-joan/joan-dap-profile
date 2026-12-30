@@ -1,0 +1,105 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Toggle SIM-less dedicated Hi-Fi DAP power profile on the LG V30.
+# Masks cellular-only userspace daemons idempotently (preserving prior mask
+# state across repeated enable calls) and optionally blacklists Venus video
+# codec modules.
+#
+# IMPORTANT: NEVER blacklist or unload `ipa`! On MSM8998, `ipa` is an
+# interconnect consumer in DT; blacklisting `ipa` prevents `qnoc-msm8998`'s
+# `icc_sync_state()` from ever firing and leaves all NoC fabrics & BIMC DDR
+# pinned at boot-maximum clocks!
+set -eu
+
+CELL_UNITS="joan-clat-retry.timer joan-clat-retry.service clatd.service joan-imsd.service 81voltd.service ModemManager.service"
+STATE_DIR=/var/lib/joan-dap
+MASK_LIST=$STATE_DIR/masked-units
+STARTED_LIST=$STATE_DIR/active-units
+MOD_BLACKLIST=/etc/modprobe.d/joan-dap-blacklist.conf
+BLACKLIST_VENUS=0
+
+if [ -r /etc/joan-dap.conf ] && grep -qx 'BLACKLIST_VENUS=1' /etc/joan-dap.conf; then
+	BLACKLIST_VENUS=1
+fi
+
+unit_state() {
+	s=$(systemctl "$1" "$2" 2>/dev/null || true)
+	printf '%s\n' "${s:-unknown}"
+}
+
+append_unique() {
+	file=$1
+	item=$2
+	if [ ! -f "$file" ] || ! grep -Fqx "$item" "$file" 2>/dev/null; then
+		printf '%s\n' "$item" >>"$file"
+	fi
+}
+
+case "${1:-status}" in
+	enable)
+		mkdir -p "$STATE_DIR"
+		touch "$MASK_LIST" "$STARTED_LIST"
+		for u in $CELL_UNITS; do
+			en=$(unit_state is-enabled "$u")
+			ac=$(unit_state is-active "$u")
+			[ "$ac" = active ] && append_unique "$STARTED_LIST" "$u"
+			if [ "$en" != masked ] && [ "$en" != masked-runtime ] && [ "$en" != not-found ]; then
+				systemctl mask --now "$u"
+				append_unique "$MASK_LIST" "$u"
+			else
+				systemctl stop "$u" 2>/dev/null || true
+			fi
+		done
+
+		if [ "$BLACKLIST_VENUS" = 1 ]; then
+			mkdir -p /etc/modprobe.d
+			cat >"$MOD_BLACKLIST" <<'EOF'
+# Managed by joan-dap-profile: omit unused Venus video codecs in SIM-less DAP mode.
+# Do NOT blacklist ipa here -- ipa must bind so qnoc-msm8998 reaches icc_sync_state.
+blacklist venus_dec
+blacklist venus_enc
+blacklist venus_core
+EOF
+			modprobe -r venus_dec venus_enc venus_core 2>/dev/null || true
+		else
+			rm -f "$MOD_BLACKLIST"
+		fi
+		echo "DAP SIM-less mode enabled (cellular daemons masked; IPA/icc_sync_state & Wi-Fi/BT/Audio intact)."
+		;;
+	disable)
+		rm -f "$MOD_BLACKLIST"
+		if [ -r "$MASK_LIST" ]; then
+			while IFS= read -r u; do
+				[ -n "$u" ] || continue
+				systemctl unmask "$u" || true
+			done <"$MASK_LIST"
+			rm -f "$MASK_LIST"
+		fi
+		if [ -r "$STARTED_LIST" ]; then
+			while IFS= read -r u; do
+				[ -n "$u" ] || continue
+				systemctl start "$u" 2>/dev/null || true
+			done <"$STARTED_LIST"
+			rm -f "$STARTED_LIST"
+		fi
+		echo "DAP SIM-less mode disabled (restored previously masked cellular units)."
+		;;
+	status)
+		for u in $CELL_UNITS; do
+			printf '%-28s enabled=%-14s active=%s\n' \
+				"$u" \
+				"$(unit_state is-enabled "$u")" \
+				"$(unit_state is-active "$u")"
+		done
+		if [ -f "$MOD_BLACKLIST" ]; then
+			echo "Venus module blacklist ($MOD_BLACKLIST): active"
+		else
+			echo "Venus module blacklist ($MOD_BLACKLIST): inactive"
+		fi
+		;;
+	*)
+		echo "Usage: $0 {enable|disable|status}" >&2
+		exit 1
+		;;
+esac

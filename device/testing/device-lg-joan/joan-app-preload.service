@@ -1,0 +1,13 @@
+[Unit]
+Description=LG V30 LPDDR4X App & Shared-Library Page-Cache Preloader
+After=graphical.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/libexec/joan-app-preload
+RemainAfterExit=yes
+
+[Install]
+WantedBy=graphical.target

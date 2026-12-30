@@ -1,13 +1,57 @@
 #!/bin/sh
-# LG V30 (joan): the session greetd starts for the automatic login at boot
-# (see /usr/libexec/joan-greetd-autologin). It leaves a marker in the user's
-# runtime directory, which makes Phosh start locked (joan-phosh-start): greetd
-# logged the user in without a password, so the phone must not come up
-# unlocked. The runtime directory, and the marker with it, goes away at
-# logout, so a later login through the greeter starts Phosh unlocked.
-#
-# If the marker cannot be written, give up instead of starting an unlocked
-# session; greetd then shows the greeter.
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# LG V30 (joan): greetd automatic boot session launcher supporting both
+# KDE Plasma Mobile 6.8+ and Phosh. When PIN/password lock mode is active
+# (user not in nopasswdlogin), Plasma Mobile also locks on cold-boot login.
 rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 : >"$rt/joan-autologin" || exit 1
-exec systemd-cat phosh-session
+export GSK_RENDERER=gl
+export XDG_SESSION_TYPE=wayland
+
+if [ "${JOAN_UI:-}" = "phosh" ] || [ -e /etc/greetd/joan-use-phosh ] ||
+   { [ ! -x /usr/bin/startplasmamobile ] && command -v phosh-session >/dev/null 2>&1; }; then
+	export XDG_CURRENT_DESKTOP=Phosh:GNOME
+	export XDG_SESSION_DESKTOP=phosh
+	dbus-update-activation-environment --systemd \
+		XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE GSK_RENDERER \
+		>/dev/null 2>&1 || true
+	exec systemd-cat phosh-session
+fi
+
+export XDG_CURRENT_DESKTOP=KDE
+export XDG_SESSION_DESKTOP=plasma-mobile
+export XDG_CONFIG_DIRS="/etc/xdg/lg-joan:${XDG_CONFIG_DIRS:-/etc/xdg}"
+export XDG_DATA_DIRS="/usr/share/joan-plasma:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export QML_DISK_CACHE=aot,qmlc
+export MESA_SHADER_CACHE_MAX_SIZE=512M
+export POWERDEVIL_NO_DDCUTIL=1
+
+dbus-update-activation-environment --systemd \
+	XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE \
+	XDG_CONFIG_DIRS XDG_DATA_DIRS QML_DISK_CACHE \
+	MESA_SHADER_CACHE_MAX_SIZE POWERDEVIL_NO_DDCUTIL GSK_RENDERER \
+	>/dev/null 2>&1 || true
+
+# If PIN/password lock mode is active (user not in nopasswdlogin), also invoke
+# org.kde.screensaver Lock with --print-reply until ksld acknowledges it
+# (complementing LockOnStart=true in /etc/xdg/lg-joan/kscreenlockerrc).
+if ! id -nG 2>/dev/null | tr ' ' '\n' | grep -qx 'nopasswdlogin'; then
+	(
+		i=0
+		while [ "$i" -lt 30 ]; do
+			if dbus-send --session --print-reply --type=method_call \
+				--dest=org.kde.screensaver /ScreenSaver \
+				org.freedesktop.ScreenSaver.Lock >/dev/null 2>&1; then
+				break
+			fi
+			sleep 1
+			i=$((i + 1))
+		done
+	) &
+fi
+
+if [ -x /usr/lib/libexec/plasma-dbus-run-session-if-needed ]; then
+	exec systemd-cat /usr/lib/libexec/plasma-dbus-run-session-if-needed /usr/bin/startplasmamobile
+fi
+exec systemd-cat /usr/bin/startplasmamobile

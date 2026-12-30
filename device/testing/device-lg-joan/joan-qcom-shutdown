@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Gracefully tear down WCN3990 (ath10k_snoc), IPA v3.1 (1e40000.ipa), and the
+# MPSS modem remoteproc (4080000.remoteproc) *before* rmtfs and tqftpserv stop
+# during system shutdown, reboot, or low-battery poweroff.
+#
+# Hardware teardown order required on MSM8998:
+#  1. Disable WoWLAN and bring p2p/wlan/rmnet interfaces DOWN while MPSS & QMI
+#     WLFW are still healthy (prevents WMI 36866 timeouts & mac80211 restart).
+#  2. Unbind 18800000.wifi (ath10k_snoc) and 1e40000.ipa (ipa) while MPSS is
+#     healthy so their SSR notifiers and SCHED_FIFO threaded IRQs (irq/*-ipa)
+#     are cleanly unregistered before MPSS stops.
+#  3. Stop 4080000.remoteproc (MPSS) while rmtfs & tqftpserv are still running
+#     so final EFS/QMI requests complete without trapping rmtfs in D-state.
+set -u
+
+if command -v iw >/dev/null 2>&1; then
+	for phy in /sys/class/ieee80211/phy*; do
+		[ -e "$phy" ] || continue
+		iw phy "$(basename "$phy")" wowlan disable >/dev/null 2>&1 || true
+	done
+fi
+
+if command -v ip >/dev/null 2>&1; then
+	for netdir in /sys/class/net/p2p* /sys/class/net/wlan* /sys/class/net/rmnet*; do
+		[ -e "$netdir" ] || continue
+		ip link set "$(basename "$netdir")" down >/dev/null 2>&1 || true
+	done
+fi
+
+if [ -e /sys/bus/platform/drivers/ath10k_snoc/18800000.wifi ]; then
+	printf '%s\n' "18800000.wifi" >/sys/bus/platform/drivers/ath10k_snoc/unbind 2>/dev/null || true
+fi
+
+if [ -w /sys/bus/platform/devices/1e40000.ipa/power/control ]; then
+	printf 'on\n' >/sys/bus/platform/devices/1e40000.ipa/power/control 2>/dev/null || true
+fi
+
+if [ -e /sys/bus/platform/drivers/ipa/1e40000.ipa ]; then
+	printf '%s\n' "1e40000.ipa" >/sys/bus/platform/drivers/ipa/unbind 2>/dev/null || true
+fi
+
+for rp in /sys/class/remoteproc/remoteproc*; do
+	[ -f "$rp/name" ] && [ -f "$rp/state" ] || continue
+	rname=$(cat "$rp/name" 2>/dev/null || true)
+	rstate=$(cat "$rp/state" 2>/dev/null || true)
+	case "$rname" in
+		*4080000.remoteproc*|*mss*|*mpss*)
+			if [ "$rstate" = "running" ]; then
+				printf 'stop\n' >"$rp/state" 2>/dev/null || true
+			fi
+			;;
+	esac
+done
+
+exit 0

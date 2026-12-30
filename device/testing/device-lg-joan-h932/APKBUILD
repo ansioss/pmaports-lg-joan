@@ -1,9 +1,10 @@
 # Reference: <https://postmarketos.org/devicepkg>
+# Contributor: AnsiOSS <ansioss@posteo.de>
 maintainer="Lance <Gero3977@gmail.com>"
 pkgname=device-lg-joan-h932
 pkgdesc="LG V30, T-Mobile H932 only (differently signed firmware)"
 pkgver=1
-pkgrel=15
+pkgrel=18
 url="https://postmarketos.org"
 license="MIT"
 provides="device-lge-joan-h932=$pkgver-r$pkgrel"
@@ -11,7 +12,7 @@ replaces="device-lge-joan-h932"
 arch="aarch64"
 options="!check !archcheck"
 depends="
-	alsa-ucm-conf-lg-joan
+	alsa-ucm-conf-lg-joan>=1.0-r21
 	bootmac
 	firmware-lg-joan
 	firmware-lg-joan-h932
@@ -19,7 +20,7 @@ depends="
 	firmware-qcom-adreno-a530
 	gnome-sound-recorder
 	lg-joan-volte
-	linux-lg-joan
+	linux-lg-joan>=7.3.0-r4
 	mkbootimg
 	neard
 	pipewire-alsa
@@ -84,8 +85,8 @@ package() {
 }
 
 sha512sums="
-66ba30f5a47dd92da026f29ecdd20c9ffbcdfb1d73c9f221548917de74969027d1a6c39b4a72e88d022bf5c993ddca0c25cf0f27c082381bc97f48fc10070330  deviceinfo
-13b832488bbe273b7f28fe24b42b3e987985ca5f586ebd6ce09675dbcc54344f277cac059b3c7ee04fc8ead4a81c9d564b04115f655e1f0ccdaf9762cb243232  30-lg-joan.conf
+0bb98bf8c751e2f5a054908f19e727a0cb96f41dc4076029c833cafb7b1482c061e4289b616f9e79d50a99a7d9acf8846db47f4bc0afffd0b0dbe13f67fe8f41  deviceinfo
+1ab62fb713bb93bf1217e16624182639620c36203cd0891a68df8c426bdfd91f38202f54566f74067970c9ebf4cd5bfa2f7f90a0f45c329d8848a45ff689fdb7  30-lg-joan.conf
 e541a5c9127ef86c9ebde27744c2f483004ba54731ad31f2326550b81105a727a46855c2f4faeb94a6bea3c7cb2bd551264fa8c787417311dab1ef9e620c4d1a  50-joan-echo-cancel.conf
 7074b0d87f54fa9c90383bca028f761a543f9c13d976b4c9096482ca98184fc5e82e922db8e339dc95d34d46c02f43dd726d9f8348ccbd801b13dfcf60b95bbe  53-joan-driver-priority.conf
 6502a1ee494f223c3184f832ce0aa6d7d88ce5cf5294def54361dc4798fd7664f90785df380d3c975a5215178f23d6aabbae3a1bbf115bcd3441190b47cd2dcc  54-joan-no-mmap.conf

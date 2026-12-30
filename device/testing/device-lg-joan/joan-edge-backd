@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# LG V30 (joan): Android-style 3-stage touch-edge gesture & Power-button daemon:
+#  1. Right edge swipe with OSK open   -> closes KWin virtual keyboard
+#  2. Right edge swipe with menu/popup -> emits KEY_ESC (1) to close menu
+#  3. Right edge swipe otherwise       -> emits KEY_BACK (158 / XF86Back)
+#  4. Left edge swipe                  -> emits KEY_FORWARD (159 / XF86Forward)
+#  5. Rear Power short press (< 550ms) -> instant wake (~135ms) or lock + blank
+#  6. Rear Power long press (>= 550ms) -> haptic tick + Reboot/Shutdown menu
+#                                         (works both unlocked and on LockScreen)
+
+import fcntl
+from glob import glob
+import os
+import struct
+import subprocess
+import time
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+UI_SET_EVBIT = 0x40045564
+UI_SET_KEYBIT = 0x40045565
+UI_DEV_CREATE = 0x5501
+EVIOCGRAB = 0x40044590
+
+EV_SYN = 0x00
+EV_KEY = 0x01
+SYN_REPORT = 0x00
+SYN_CONFIG = 0x01
+KEY_ESC = 1
+KEY_LEFTSHIFT = 42
+KEY_VOLUMEDOWN = 114
+KEY_POWER = 116
+KEY_BACK = 158
+KEY_FORWARD = 159
+KEY_F24 = 194
+BUS_VIRTUAL = 0x06
+
+INPUT_EVENT_STRUCT = struct.Struct("<qqHHi")
+LONG_PRESS_MS = 550
+
+BACKLIGHT_POWER_PATH = "/sys/class/backlight/c994000.dsi.0/bl_power"
+
+
+def is_display_on() -> bool:
+    for p in sorted(glob("/sys/class/drm/card*-DSI-1/enabled")):
+        try:
+            if open(p, encoding="utf-8").read().strip() != "enabled":
+                return False
+        except OSError:
+            pass
+    try:
+        return int(open(BACKLIGHT_POWER_PATH, encoding="utf-8").read().strip()) == 0
+    except Exception:
+        return True
+
+
+def ensure_wayland_env() -> str | None:
+    rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    socks = sorted(glob(f"{rdir}/wayland-[0-9]*"))
+    socks = [s for s in socks if not s.endswith(".lock")]
+    if not socks:
+        return None
+    sock_name = os.path.basename(socks[-1])
+    os.environ["WAYLAND_DISPLAY"] = sock_name
+    subprocess.run(
+        ["systemctl", "--user", "set-environment", f"WAYLAND_DISPLAY={sock_name}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return sock_name
+
+
+class UInputNavDevice:
+    def __init__(self):
+        self.fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_SYN)
+        # Register standard keyboard block (1..59) so udev input_id marks this
+        # device ID_INPUT_KEYBOARD=1 and KWin wakes DPMS immediately (~135ms) on
+        # harmless KEY_LEFTSHIFT taps, plus Back/Forward and LockScreen F24.
+        for key in range(1, 60):
+            fcntl.ioctl(self.fd, UI_SET_KEYBIT, key)
+        for key in (KEY_BACK, KEY_FORWARD, KEY_F24):
+            fcntl.ioctl(self.fd, UI_SET_KEYBIT, key)
+
+        name = b"LG V30 Edge Navigation Gestures"
+        udev = struct.pack(
+            "<80sHHHHI256i",
+            name,
+            BUS_VIRTUAL,
+            0x1004,
+            0x9302,
+            1,
+            0,
+            *([0] * 256),
+        )
+        os.write(self.fd, udev)
+        fcntl.ioctl(self.fd, UI_DEV_CREATE)
+
+    def emit_event(self, ev_type: int, code: int, value: int) -> None:
+        now = time.time()
+        sec = int(now)
+        usec = int((now - sec) * 1_000_000)
+        os.write(self.fd, INPUT_EVENT_STRUCT.pack(sec, usec, ev_type, code, value))
+
+    def poke_boost(self) -> None:
+        self.emit_event(EV_SYN, SYN_CONFIG, 0)
+
+    def tap_key(self, keycode: int) -> None:
+        self.emit_event(EV_KEY, keycode, 1)
+        self.emit_event(EV_SYN, SYN_REPORT, 0)
+        self.emit_event(EV_KEY, keycode, 0)
+        self.emit_event(EV_SYN, SYN_REPORT, 0)
+
+
+class EdgeBackService(dbus.service.Object):
+    def __init__(self, bus, uinput_dev):
+        self.bus = bus
+        self.uinput = uinput_dev
+        self.last_ts = 0.0
+        self.pwr_fd = -1
+        self.voldown_fd = -1
+        self.voldown_held = False
+        self.pwr_timer_id = 0
+        self.pwr_long_fired = False
+        self.pwr_woke_on_press = False
+        self.pwr_retries = 0
+
+        name = dbus.service.BusName("org.joan.EdgeBack", bus=bus)
+        super().__init__(name, "/org/joan/EdgeBack")
+
+        if "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "KDE"):
+            self._setup_power_button()
+            if self.pwr_fd < 0:
+                GLib.timeout_add_seconds(2, self._retry_setup_power_button)
+
+    def _find_input_dev(self, needle: str) -> str | None:
+        for np in sorted(glob("/sys/class/input/event*/device/name")):
+            try:
+                nm = open(np, encoding="utf-8").read().strip().lower()
+                if needle in nm:
+                    ev = np.split("/")[4]
+                    return f"/dev/input/{ev}"
+            except OSError:
+                pass
+        return None
+
+    def _retry_setup_power_button(self) -> bool:
+        if self.pwr_fd >= 0:
+            return False
+        self.pwr_retries += 1
+        self._setup_power_button()
+        return self.pwr_fd < 0 and self.pwr_retries < 15
+
+    def _setup_power_button(self) -> None:
+        if self.voldown_fd < 0:
+            vd = self._find_input_dev("pm8941_resin")
+            if vd:
+                try:
+                    self.voldown_fd = os.open(vd, os.O_RDONLY | os.O_NONBLOCK)
+                    GLib.io_add_watch(
+                        self.voldown_fd,
+                        GLib.IO_IN | GLib.IO_ERR | GLib.IO_HUP,
+                        self._on_voldown_io,
+                    )
+                except OSError:
+                    self.voldown_fd = -1
+
+        if self.pwr_fd < 0:
+            pd = self._find_input_dev("pm8941_pwrkey")
+            if pd:
+                try:
+                    self.pwr_fd = os.open(pd, os.O_RDONLY | os.O_NONBLOCK)
+                    fcntl.ioctl(self.pwr_fd, EVIOCGRAB, 1)
+                    GLib.io_add_watch(
+                        self.pwr_fd,
+                        GLib.IO_IN | GLib.IO_ERR | GLib.IO_HUP,
+                        self._on_pwr_io,
+                    )
+                except OSError:
+                    if self.pwr_fd >= 0:
+                        os.close(self.pwr_fd)
+                        self.pwr_fd = -1
+
+    def _on_voldown_io(self, fd: int, cond: int) -> bool:
+        if cond & (GLib.IO_ERR | GLib.IO_HUP):
+            self.voldown_fd = -1
+            return False
+        try:
+            while True:
+                buf = os.read(fd, INPUT_EVENT_STRUCT.size * 16)
+                if not buf:
+                    break
+                limit = len(buf) - (len(buf) % INPUT_EVENT_STRUCT.size)
+                for off in range(0, limit, INPUT_EVENT_STRUCT.size):
+                    _, _, etype, code, val = INPUT_EVENT_STRUCT.unpack_from(buf, off)
+                    if etype == EV_KEY and code == KEY_VOLUMEDOWN:
+                        self.voldown_held = val != 0
+                        if self.voldown_held and self.pwr_timer_id:
+                            GLib.source_remove(self.pwr_timer_id)
+                            self.pwr_timer_id = 0
+        except BlockingIOError:
+            pass
+        except OSError:
+            self.voldown_fd = -1
+            return False
+        return True
+
+    def _on_pwr_io(self, fd: int, cond: int) -> bool:
+        if cond & (GLib.IO_ERR | GLib.IO_HUP):
+            self.pwr_fd = -1
+            return False
+        try:
+            while True:
+                buf = os.read(fd, INPUT_EVENT_STRUCT.size * 16)
+                if not buf:
+                    break
+                limit = len(buf) - (len(buf) % INPUT_EVENT_STRUCT.size)
+                for off in range(0, limit, INPUT_EVENT_STRUCT.size):
+                    _, _, etype, code, val = INPUT_EVENT_STRUCT.unpack_from(buf, off)
+                    if etype == EV_KEY and code == KEY_POWER:
+                        if val == 1:
+                            self._on_power_press()
+                        elif val == 0:
+                            self._on_power_release()
+        except BlockingIOError:
+            pass
+        except OSError:
+            self.pwr_fd = -1
+            return False
+        return True
+
+    def _wake_display(self) -> None:
+        self.uinput.tap_key(KEY_LEFTSHIFT)
+
+    def _turn_off_display(self) -> None:
+        try:
+            comp = self.bus.get_object(
+                "org.kde.kglobalaccel", "/component/org_kde_powerdevil"
+            )
+            iface = dbus.Interface(comp, "org.kde.kglobalaccel.Component")
+            iface.invokeShortcut("Turn Off Screen")
+            return
+        except Exception:
+            pass
+        sock = ensure_wayland_env()
+        if sock:
+            subprocess.Popen(
+                ["kscreen-doctor", "--dpms", "off"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+    def _is_screen_locked(self) -> bool:
+        try:
+            ss = self.bus.get_object("org.freedesktop.ScreenSaver", "/ScreenSaver")
+            iface = dbus.Interface(ss, "org.freedesktop.ScreenSaver")
+            return bool(iface.GetActive())
+        except Exception:
+            return False
+
+    def _lock_screen_if_unlocked(self) -> None:
+        try:
+            ss = self.bus.get_object("org.freedesktop.ScreenSaver", "/ScreenSaver")
+            iface = dbus.Interface(ss, "org.freedesktop.ScreenSaver")
+            if not bool(iface.GetActive()):
+                iface.Lock()
+        except Exception:
+            pass
+
+    def _open_power_menu(self) -> None:
+        if self._is_screen_locked():
+            # ksmserver-logout-greeter uses LayerOverlay which KWin hides behind
+            # ext-session-lock-v1; trigger our native LockScreen.qml Power Menu.
+            self.uinput.tap_key(KEY_F24)
+            return
+        ensure_wayland_env()
+        try:
+            lp = self.bus.get_object("org.kde.LogoutPrompt", "/LogoutPrompt")
+            iface = dbus.Interface(lp, "org.kde.LogoutPrompt")
+            iface.promptAll()
+        except Exception:
+            pass
+
+    def _on_power_press(self) -> None:
+        self.uinput.poke_boost()
+        self.pwr_long_fired = False
+        if self.pwr_timer_id:
+            GLib.source_remove(self.pwr_timer_id)
+            self.pwr_timer_id = 0
+
+        if not is_display_on():
+            # Instant ~135ms OLED wake on key-down (zero wait for release!)
+            self.pwr_woke_on_press = True
+            self._wake_display()
+        else:
+            self.pwr_woke_on_press = False
+
+        if not self.voldown_held:
+            self.pwr_timer_id = GLib.timeout_add(LONG_PRESS_MS, self._on_power_long)
+
+    def _on_power_long(self) -> bool:
+        self.pwr_timer_id = 0
+        if self.voldown_held:
+            return False
+        self.pwr_long_fired = True
+        self._haptic_tick()
+        if not is_display_on():
+            self._wake_display()
+            GLib.timeout_add(140, self._deferred_open_power_menu)
+        else:
+            self._open_power_menu()
+        return False
+
+    def _deferred_open_power_menu(self) -> bool:
+        self._open_power_menu()
+        return False
+
+    def _on_power_release(self) -> None:
+        if self.pwr_timer_id:
+            GLib.source_remove(self.pwr_timer_id)
+            self.pwr_timer_id = 0
+
+        if self.pwr_long_fired or self.pwr_woke_on_press or self.voldown_held:
+            self.pwr_woke_on_press = False
+            return
+
+        # Short press while display was ON: close any open logout dialog, lock, and turn off OLED.
+        subprocess.run(
+            ["pkill", "-u", str(os.getuid()), "-x", "ksmserver-logout-greeter"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if is_display_on():
+            self._lock_screen_if_unlocked()
+            self._turn_off_display()
+
+    def _haptic_tick(self) -> None:
+        try:
+            fb = self.bus.get_object("org.sigxcpu.Feedback", "/org/sigxcpu/Feedback")
+            iface = dbus.Interface(fb, "org.sigxcpu.Feedback")
+            iface.TriggerFeedback("org.joan.EdgeBack", "button-released", {}, -1)
+        except Exception:
+            pass
+
+    def _dismiss_osk_if_visible(self) -> bool:
+        try:
+            vk = self.bus.get_object("org.kde.KWin", "/VirtualKeyboard")
+            props = dbus.Interface(vk, "org.freedesktop.DBus.Properties")
+            visible = bool(props.Get("org.kde.kwin.VirtualKeyboard", "visible"))
+            active = bool(props.Get("org.kde.kwin.VirtualKeyboard", "active"))
+            if visible or active:
+                props.Set(
+                    "org.kde.kwin.VirtualKeyboard",
+                    "active",
+                    dbus.Boolean(False),
+                )
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _debounced(self) -> bool:
+        now = time.monotonic()
+        if now - self.last_ts < 0.18:
+            return True
+        self.last_ts = now
+        return False
+
+    @dbus.service.method("org.joan.EdgeBack", in_signature="", out_signature="b")
+    def TriggerEscape(self):
+        if self._debounced():
+            return False
+        self._haptic_tick()
+        if self._dismiss_osk_if_visible():
+            return True
+        self.uinput.tap_key(KEY_ESC)
+        return True
+
+    @dbus.service.method("org.joan.EdgeBack", in_signature="", out_signature="b")
+    def TriggerBack(self):
+        if self._debounced():
+            return False
+        self._haptic_tick()
+        if self._dismiss_osk_if_visible():
+            return True
+        self.uinput.tap_key(KEY_BACK)
+        return True
+
+    @dbus.service.method("org.joan.EdgeBack", in_signature="", out_signature="b")
+    def TriggerForward(self):
+        if self._debounced():
+            return False
+        self._haptic_tick()
+        self.uinput.tap_key(KEY_FORWARD)
+        return True
+
+
+def main():
+    DBusGMainLoop(set_as_default=True)
+    ensure_wayland_env()
+    uinput_dev = UInputNavDevice()
+    bus = dbus.SessionBus()
+    _svc = EdgeBackService(bus, uinput_dev)
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()

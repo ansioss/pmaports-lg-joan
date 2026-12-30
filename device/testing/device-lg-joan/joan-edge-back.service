@@ -1,0 +1,15 @@
+[Unit]
+Description=LG V30 Android-style Edge Swipe Back Gesture Daemon
+ConditionUser=!greetd
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.joan.EdgeBack
+ExecStart=/usr/bin/python3 /usr/libexec/joan-edge-backd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

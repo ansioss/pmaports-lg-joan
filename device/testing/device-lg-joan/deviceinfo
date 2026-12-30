@@ -17,6 +17,8 @@ deviceinfo_rootfs_image_sector_size="4096"
 
 # Bootloader related
 deviceinfo_flash_method="fastboot"
+deviceinfo_flash_fastboot_partition_kernel="boot"
+deviceinfo_flash_fastboot_partition_rootfs="userdata"
 deviceinfo_generate_bootimg="true"
 deviceinfo_flash_offset_base="0x00000000"
 deviceinfo_flash_offset_kernel="0x00008000"
@@ -31,7 +33,7 @@ deviceinfo_flash_pagesize="4096"
 deviceinfo_initfs_compression="zstd:best"
 
 # Mainline kernel options
-deviceinfo_dtb="qcom/msm8998-lg-joan"
+deviceinfo_dtb="qcom/msm8998-lg-joan-h930"
 deviceinfo_append_dtb="true"
 
 # USB gadget IDs — do NOT use the pmOS default 18d1:d001.
