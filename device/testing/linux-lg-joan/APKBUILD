@@ -7,11 +7,11 @@
 # Contributor: AnsiOSS <ansioss@posteo.de>
 maintainer="Lance <Gero3977@gmail.com>"
 _flavor="lg-joan"
-_dtb="qcom/msm8998-lg-joan"   # base DTB stem (+ -h930/-h932/-us998 variants)
+_dtb="qcom/msm8998-lg-joan"   # base DTB stem (+ -h930/-h930ds/-h932/-us998 variants)
 pkgname=linux-$_flavor
 pkgver=7.3.0
-pkgrel=4
-_commit=379c91150a7909d67f04b5e88ef2128b217b9540
+pkgrel=5
+_commit=7647937028337696fc1616c46649fd6cb36d3262
 pkgdesc="Mainline kernel for the LG V30 (joan)"
 arch="aarch64"
 _carch="arm64"
@@ -75,6 +75,9 @@ prepare() {
 build() {
 	unset LDFLAGS
 	make ARCH="$_carch" CC="${CC:-gcc}" \
+		KBUILD_BUILD_USER="pmos" \
+		KBUILD_BUILD_HOST="pmos" \
+		KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C date -u -d "@${SOURCE_DATE_EPOCH:-1798632000}" '+%Y-%m-%d %H:%M:%S UTC')" \
 		KBUILD_BUILD_VERSION="$((pkgrel + 1))-$_flavor"
 }
 
@@ -95,7 +98,7 @@ package() {
 	install -Dm644 "$builddir/arch/$_carch/boot/dts/${_dtb}.dtb" \
 		"$pkgdir/boot/dtbs/${_dtb}.dtb"
 	local _variant _vdtb
-	for _variant in h930 h932 us998; do
+	for _variant in h930 h930ds h932 us998; do
 		_vdtb="${_dtb}-${_variant}.dtb"
 		install -Dm644 "$builddir/arch/$_carch/boot/dts/${_vdtb}" \
 			"$pkgdir/boot/dtbs/${_vdtb}"
@@ -107,6 +110,6 @@ package() {
 }
 
 sha512sums="
-06ec1feea7fd63cdc5f625814e1e15a64b96f427de8b8e33746c93c4ec813e51b5817ac35395f41b7c9720293c28e3a9ada033c4e9bd3d526fdb6fb8f5623350  linux-lg-joan-379c91150a7909d67f04b5e88ef2128b217b9540.tar.gz
-682b6cb9ef9eaedc64b598a1b783f22f6ddd017cfe74882371fb8db822260c178dc2a9fde1cb797ff68e8b63e53a85f6baf537af3314c174a80cebd896699bf8  config-lg-joan.aarch64
+d774026547c0729f014c9f30f3dbdedb61281c69cc9c81dc66d03a1980c9abe7ad648c9774ffe8d4b930cfc6c607399d7d73a46772ea60fa8d1478fe0eca69ce  linux-lg-joan-7647937028337696fc1616c46649fd6cb36d3262.tar.gz
+ab3c78e6b2f96034b324c5321092081d7dd8bb573564517a1f14b05765f8e98642860fd6580fc2247b7e75536072b470d27b74cfefa286010a43c3f0f9ebd475  config-lg-joan.aarch64
 "
