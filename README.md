@@ -1,88 +1,77 @@
-# pmaports — LG V30 (`lg-joan`) Mainline 7.3 & Hi-Res Quad-DAC Fork
+# pmaports — LG V30 (`lg-joan`) Mainline Linux 7.3 & Hi-Res Quad-DAC OS
 
 [![Status](https://img.shields.io/badge/Status-Development_Preview_(Source--Only)-F59E0B)](https://github.com/ansioss/lg-v30-mainline)
-[![Kernel](https://img.shields.io/badge/linux--lg--joan-7.3.0--r4-FCC624?logo=linux&logoColor=black)](https://github.com/ansioss/linux-lg-joan)
+[![Kernel](https://img.shields.io/badge/linux--lg--joan-7.3.0--r5-FCC624?logo=linux&logoColor=black)](https://github.com/ansioss/linux-lg-joan)
 [![UI](https://img.shields.io/badge/UI-KDE_Plasma_Mobile_6.8_%7C_Phosh-1D99F3?logo=kde&logoColor=white)](device/testing/device-lg-joan)
-[![UCM](https://img.shields.io/badge/alsa--ucm--conf--lg--joan-1.0--r21-10B981)](device/testing/alsa-ucm-conf-lg-joan)
-[![Device](https://img.shields.io/badge/device--lg--joan-1--r43-008080)](device/testing/device-lg-joan)
-[![Architecture](https://img.shields.io/badge/Docs-lg--v30--mainline-3B82F6)](https://github.com/ansioss/lg-v30-mainline)
+[![UCM](https://img.shields.io/badge/alsa--ucm--conf--lg--joan-1.0--r22-10B981)](device/testing/alsa-ucm-conf-lg-joan)
+[![Device](https://img.shields.io/badge/device--lg--joan-1--r44-008080)](device/testing/device-lg-joan)
+[![Docs](https://img.shields.io/badge/Docs-lg--v30--mainline-3B82F6)](https://github.com/ansioss/lg-v30-mainline)
 
-**Goal:** Turn the LG V30 (`joan`) into a reliable, power-efficient, user-friendly Mainline Linux handheld and audiophile Hi-Res DAP — combining upstream kernel drivers and bit-exact `ES9218P` Quad-DAC playback with a responsive, modern mobile UI.
-
-A fork of [Nura (postmarketOS) `pmaports`](https://gitlab.nura.eco/nura/pmaports) carrying the Mainline Linux `7.3.0` kernel, ESS SABRE `ES9218P` Quad-DAC audio stack, KDE Plasma Mobile `6.8` gesture/media/responsiveness integration, `UFS 2.1 HS_GEAR3` + `s2idle` power management, and device packages for the **LG V30 (`lg-joan`, `MSM8998`)**. Upstream's `pmaports` README follows at the bottom.
+Nura (`postmarketOS`) `pmaports` tree for the **LG V30 (`lg-joan`, `MSM8998`)** — pairing **Mainline Linux `7.3.0`**, a low-jitter **ESS SABRE `ES9218P` Quad-DAC** audio stack, event-driven screen-off power management, and a heavily refined **KDE Plasma Mobile `6.8`** daily-driver UX across all V30 hardware variants.
 
 > [!IMPORTANT]
-> **Active Development Preview (Source-Only):** These packages live under `device/testing` and are built from source via `pmbootstrap` — **no prebuilt end-user release images are published yet**. Hardware-verified on `LG-H930`; `US998` and `H932` remain build-verified only. See [`ansioss/lg-v30-mainline`](https://github.com/ansioss/lg-v30-mainline) for full architecture notes and open items.
-
-| Package | Purpose |
-|---|---|
-| `device/testing/device-lg-joan` (`1-r43`) | `LG-H930` (EU), `US998`, `H932PR`, and other non-H932 models — bit-exact PipeWire clock switching (`44.1–384 kHz`), factory `FTM` Wi-Fi/BT MAC loader (`joan-ftm-mac`), touch/power-key boost & library preloader, Firefox mobile gestures, and subpackages `-plasma-mobile` (KDE Plasma Mobile `6.8`) & `-phosh` |
-| `device/testing/device-lg-joan-h932` (`1-r18`) | Exact T-Mobile `LG-H932` only (distinct secure-boot signing keys) — selects `msm8998-lg-joan-h932` DTB and `firmware-lg-joan-h932` |
-| `device/testing/linux-lg-joan` (`7.3.0-r4`) | Mainline Linux `7.3.0` kernel pinned to [`ansioss/linux-lg-joan`](https://github.com/ansioss/linux-lg-joan) (`joan/v7.3`), installing `msm8998-lg-joan.dtb` plus `-h930`, `-h932`, and `-us998` variant DTBs |
-| `device/testing/alsa-ucm-conf-lg-joan` (`1.0-r21`) | ALSA UCM2 & WirePlumber rules for native `ES9218P` `Hi-Fi DAC` routing (`44.1–384 kHz` `S32LE`, `M/1` `45.1584 MHz` clock, `-0.5 dB` master trim, `priority 1100`) and automatic `'Auto'` impedance gain reset |
-| `device/testing/firmware-lg-joan` | Text-only firmware recipe fetching signed blobs at build time from `firmware-lge-joan-blobs` (**zero proprietary binaries stored in this repo**) |
-| `device/testing/joan-imsd`, `lg-joan-volte`, `lg-joan-cellular-data` | 3GPP IMS SIP UA (VoLTE) and `464XLAT` (`clatd`) cellular data integration |
+> **Development Preview (Source-Only):** Packages live under `device/testing` and are built from source via `pmbootstrap` (no prebuilt release images yet). Hardware-verified on `LG-H930`; full architecture notes, LineageOS Dual-Boot helper, and open items live in **[`ansioss/lg-v30-mainline`](https://github.com/ansioss/lg-v30-mainline)**.
 
 ---
 
-## Quick Build (`pmbootstrap`)
+## Packages in `device/testing/`
 
-This tree is self-contained. You need `pmbootstrap` (`>= 3.11.0`), ~25 GB of free disk space, and an unlocked LG V30 (`H930` / `US998` via `fastboot` or recovery; `H932` via recovery zip / rooted `dd`).
+| Package | Version | Target & Role |
+|---|---|---|
+| `device-lg-joan` (`+ -common`, `-plasma-mobile`, `-phosh`) | `1-r44` | `LG-H930`, `H930DS` (Dual-SIM), `H930G`/`H930D` + shared Quad-DAC, power, Wi-Fi & Plasma Mobile `6.8` stack |
+| `device-lg-joan-us998` | `1-r1` | North American `US998` and WTF-unlocked `H931`/`H933`/`VS996`/`LS998`/`AS998` (`msm8998-lg-joan-us998`) |
+| `device-lg-joan-h932` | `1-r19` | Exact T-Mobile `LG-H932` (distinct bootloader keys + `firmware-lg-joan-h932`, full shared UX/DAC stack) |
+| `linux-lg-joan` | `7.3.0-r5` | Mainline Linux `7.3.0` kernel ([`ansioss/linux-lg-joan`](https://github.com/ansioss/linux-lg-joan)) with `-h930`, `-h930ds`, `-h932`, `-us998` DTBs |
+| `alsa-ucm-conf-lg-joan` | `1.0-r22` | ALSA UCM2 & WirePlumber rules (`44.1–384 kHz` `S32LE`, `-2.75 dB` pre-OSF float headroom, auto impedance reset) |
+| `firmware-lg-joan` | `1.0-r11` | Text-only firmware recipe (**zero proprietary blobs in Git**), complemented on-device by `joan-extract-modem-fw` |
+| `joan-imsd`, `lg-joan-volte`, `lg-joan-cellular-data` | — | 3GPP IMS VoLTE daemon and `464XLAT` (`clatd`) cellular data |
 
-### 1. Clone and Register Upstream `pmaports`
+---
 
-`pmbootstrap` requires a remote pointing to upstream `pmaports` so it can read `channels.cfg`:
+## Key Refinements Packaged Here
+
+### Quad-DAC & Audio (`ES9218P` + `PipeWire`)
+- **Native `44.1 – 384 kHz` clock switching** — `24-bit` I2S locked to the dedicated `45.1584 MHz (M/1)` local crystal (`< 1 ppm` `dpll_num` rate stability at `DPLL BW = 2`, `HPAHiQ` Class-AB bias, uncolored ESS reference filtering).
+- **Pre-FIR intersample headroom & stall-free DSP** — `-2.75 dB` (`0.729`) default 32-bit float stream headroom upstream of the `8×` oversampling filter + deadlock-free `Q6ASM` ring pointers (`headroom = 6240`, `2048`-frame deep buffer).
+- **Smart impedance staging & hardware volume** — Auto `HiFi1` (`< 60 Ω`), **true `2.0 Vrms` `HiFi2`** (`60–799 Ω`), and `AUX` (`≥ 800 Ω`) with `0.5 dB` L/R silicon balance, pop-free bypass, cold-boot/studio-TRS settle, and `< 1.5 s` jack micro-bounce hold.
+
+### KDE Plasma Mobile 6.8 UX
+- **Native *Quad-DAC & Hardware* app** — Kirigami 6 UI (`joan-dap-settings`, idle-paused) with touch selector sheets and warning-gated Expert controls for live `Ω` / `kHz` / `DPLL` telemetry, 8 ESS filters, gain, charge limit, Qi, lock mode, 5 GHz country code, and DTB variant selection.
+- **Instant `< 0.3 s` wake & smooth gestures** — `FTS3670` fast-wake + zero-polling `joan-touch-boostd` + library preloader, `4×` (`360×720`) OLED scaling, spring/momentum app switcher, held multi-touch contacts, and 3-stage right-edge Back (*OSK → menu → back*).
+- **LockScreen, browser & RAM polish** — Swipe or lazy-PIN unlock (`joan-lock-mode`), cover-glow LockScreen media card & volume OSD pill, `4 %` volume steps, Firefox Pull-to-Refresh + top URL bar + `194 fps` Venus decode, `vm.swappiness=25` (`+1.2 GB` free RAM), and `joan-dap-profile` SIM-less mode.
+
+### Power, Display, Storage & Zero-Fork Helpers
+- **Event-driven runtime & battery efficiency** — `uclamp_min_rt=0` (`~95 %` `300 MHz` CPU residency during Quad-DAC streaming), zero-polling `inotify`/`netlink` daemons, `806 MHz` screen-off Gold cap + `cgroup.freeze` background app freezer, `80 %` wall-power bypass (`~0 mA` cell current), KDE Charge Limit slider, and `IDTP9223` Qi receiver with **zero periodic idle I2C polling**.
+- **Display, DP, `UFS HS-Gear3` & `s2idle`** — True `1.369 GHz` 10nm DSI PLL (`2×` overclock fixed) + QHD/FHD DSC, runtime USB3 ↔ DisplayPort Alt-Mode, `UFS 2.1 HS-Gear3` + weekly `fstrim`, clean `s2idle` + WPA EAPOL rekey wake, and hang-free `joan-qcom-shutdown`.
+- **On-device onboarding helpers** — Factory `FTM` Wi-Fi/BT MACs (`joan-ftm-mac`), auto 5 GHz regdomain (`joan-regdomain`), on-device firmware extractor (`joan-extract-modem-fw`), Pie baseband check (`joan-check-bootloader`), and live DTB switcher (`joan-select-variant`).
+
+---
+
+## Quick Build (`pmbootstrap >= 3.11.0`)
 
 ```sh
 git clone -b joan/v7.3 https://github.com/ansioss/pmaports-lg-joan.git
-cd pmaports-lg-joan
-git remote add upstream https://gitlab.nura.eco/nura/pmaports.git
-git fetch --depth 1 upstream main
-cd ..
+git -C pmaports-lg-joan remote add upstream https://gitlab.nura.eco/nura/pmaports.git
+git -C pmaports-lg-joan fetch --depth 1 upstream main
 
+# Choose vendor: lg | codename: joan, joan-us998, or joan-h932 | ui: plasma-mobile
 pmbootstrap -p "$PWD/pmaports-lg-joan" init
 pmbootstrap config aports "$PWD/pmaports-lg-joan"
-```
 
-When prompted by `pmbootstrap init`, choose:
-- **Vendor:** `lg` *(packages were renamed `lge-joan` → `lg-joan` with `provides`/`replaces` upgrade paths)*
-- **Codename:** `joan` (`H930`, `US998`, `H932PR`) or `joan-h932` (exact T-Mobile `H932` only)
-- **User interface:** `plasma-mobile` (`systemd`, recommended) or `phosh` (`systemd`)
-
-> [!NOTE]
-> `device-lg-joan` defaults `deviceinfo_dtb` to `qcom/msm8998-lg-joan-h930` (`LG_joan_h930` WCN3990 calibration tag), while `linux-lg-joan` installs `-h930`, `-h932`, and `-us998` DTBs into `/boot/dtbs/qcom/`. `US998` users can optionally set `deviceinfo_dtb="qcom/msm8998-lg-joan-us998"` in `/etc/deviceinfo` prior to `boot-deploy`.
-
-### 2. Build Internal UFS (`4096 B` Sectors) or microSD (`512 B` Sectors)
-
-```sh
-# Internal UFS 2.1 split images (4096-byte logical sectors):
+# Internal UFS 2.1 split images (4096-byte sectors):
 pmbootstrap install --split
 
-# Non-destructive microSD card image (512-byte logical sectors — flag required!):
+# Or non-destructive microSD image (512-byte sectors — flag required):
 pmbootstrap install --no-split --sector-size 512
 ```
 
-> [!WARNING]
-> **Recovery zips (`--android-recovery-zip`):** Always run `pmbootstrap zap` before building a recovery zip so the chroot does not inherit disk-image `UUID=` `/etc/fstab` entries or `pmos_root_uuid=` kernel parameters.
+> [!TIP]
+> Switch variant DTB in `/boot/boot.img` on-device without rebuilding: `sudo joan-select-variant {h930|h930ds|us998|h932}` (or via **Quad-DAC & Hardware**; flashes `PARTLABEL=boot` automatically when `deviceinfo_flash_kernel_on_update="true"` is enabled on internal UFS, then reboot). Run `pmbootstrap zap` before building `--android-recovery-zip`.
 
----
-
-## Hardware & Feature State (`linux-lg-joan 7.3.0-r4`)
-
-| Subsystem | State (`Linux 7.3.0 #5-lg-joan`) |
-|---|---|
-| **Hi-Fi Quad-DAC (`ES9218P`)** | Local `45.1584 MHz` crystal (`Full M/1` gear, `-0.5 dB` master trim, `Apodizing Fast Roll-Off 2`), `44.1–384 kHz` 24-bit Q31-in-32-bit I2S (`DAC DPLL Lock` & `DAC Measured Rate mHz` telemetry), impedance-driven `'Auto'` gain (`< 60 Ω` `HiFi1` `-14 dB`, `60–799 Ω` **`HiFi2` `2.0 Vrms`**, `>= 800 Ω` `AUX` `-6 dB`) with 3.5 mm contact micro-bounce hold and soft-mute fades |
-| **Mobile UX (`KDE Plasma Mobile 6.8`)** | `4×` (`360×720`) OLED scaling, `< 0.3 s` instant screen wake (`FTS3670` fast-wake + `joan-touch-boostd`), `60 fps` spring/momentum task switcher, Android-style Back/Forward/Menu/OSK edge gestures, Firefox Pull-to-Refresh & top URL bar, LockScreen media card & volume OSD pill, `4 %` volume steps, `joan-lock-mode {swipe\|pin}` |
-| **Audio Codec (`WCD9340` + `TFA9872`)** | Tertiary MI2S speaker (`TFA9872`, async `SWS` startup), earpiece and microphones over `WCD9340` SLIMbus; balanced MBHC IRQs/MICBIAS2, volatile ADC/FSM readback, cold-boot plug detection, and `4 × 150 ms` studio-TRS Z-det settle |
-| **Internal Storage (`UFS 2.1`)** | MSM8998 QMP PHY `HS_GEAR3 Rate B` SERDES calibration + scoped `ufs-qcom` SMD-RPM `avg_bw` vote + Samsung `KLUCG4J1ED-B0C1` `PA_SAVECONFIGTIME` quirk + runtime `HIBERN8` + SCSI `UNMAP` / weekly `fstrim` |
-| **Power, `s2idle` & Charging** | Clean `s2idle` (`qcom-wdt`, `noirq` `vMPM`, active-only `XO_A`, `PM8998` DRMS, `IPA v3.1` GSI rollback); verified `500 mA` SDP clamp + `2.6 A` cell-friendly FCC ceiling; writable `pmi8998_fg` `charge_control_{start,end}_threshold` (KDE Charge Limit slider takes precedence over `/etc/joan-dap.conf` `80 %` fallback) |
-| **Connectivity & Media** | `WCN3990` Wi-Fi (`LG_joan_{h930,h932,us998}` DT tags, factory `FTM` Wi-Fi/BT MACs via `joan-ftm-mac`, WoWLAN) & BT, `PN547` NFC (`neard`), `X16` LTE (`464XLAT` + VoLTE via `joan-imsd`), V4L2 FM tuner (`/dev/radio0`), 3 cameras via `libcamera`/Megapixels, Venus hardware video decode |
-
-## Related Repositories
-
-- **Architecture, Build/OTA Guide & Hardware Matrix:** [`ansioss/lg-v30-mainline`](https://github.com/ansioss/lg-v30-mainline) (`master`)
+- **Architecture, LineageOS Dual-Boot Helper & OTA Guide:** [`ansioss/lg-v30-mainline`](https://github.com/ansioss/lg-v30-mainline) (`master`)
 - **Mainline Linux 7.3.0 Kernel:** [`ansioss/linux-lg-joan`](https://github.com/ansioss/linux-lg-joan) (`joan/v7.3`)
-- **Upstream Foundational Port Credits:** [`ShapeShifter499/lg-v30-port`](https://github.com/ShapeShifter499/lg-v30-port), [`ShapeShifter499/linux-lg-v30-joan`](https://github.com/ShapeShifter499/linux-lg-v30-joan), [`ShapeShifter499/pmaports-lge-joan`](https://github.com/ShapeShifter499/pmaports-lge-joan)
+- **Maintainer & Development (`7.3.0-r5`, H930/H930DS, Quad-DAC, Power & Plasma Mobile 6.8):** [`AnsiOSS`](https://github.com/ansioss)
+- **Foundational Upstream Credits:** [`ShapeShifter499/lg-v30-port`](https://github.com/ShapeShifter499/lg-v30-port), [`linux-lg-v30-joan`](https://github.com/ShapeShifter499/linux-lg-v30-joan), [`pmaports-lge-joan`](https://github.com/ShapeShifter499/pmaports-lge-joan)
 
 ---
 
