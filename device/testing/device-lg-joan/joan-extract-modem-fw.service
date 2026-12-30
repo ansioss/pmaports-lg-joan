@@ -1,0 +1,16 @@
+[Unit]
+Description=LG V30 On-Device Factory Modem/DSP/WLAN Firmware Extractor
+DefaultDependencies=no
+After=local-fs.target systemd-udevd.service
+Before=sysinit.target rmtfs.service tqftpserv.service sns-reg.service
+ConditionPathExists=!/lib/firmware/qcom/msm8998/joan/mba.mbn
+ConditionPathExists=!/usr/lib/firmware/qcom/msm8998/joan/mba.mbn
+ConditionPathExists=!/lib/firmware/updates/qcom/msm8998/joan/mba.mbn
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/joan-extract-modem-fw auto
+
+[Install]
+WantedBy=sysinit.target

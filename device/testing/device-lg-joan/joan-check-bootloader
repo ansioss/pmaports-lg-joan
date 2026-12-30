@@ -1,0 +1,93 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Inspect LG V30 (joan) bootloader/baseband generation (Android 9 Pie vs older
+# Oreo "WTF-unlock" firmware), LineageOS Treble 'vendor' GPT layout, DTB model,
+# and boot partition ceiling.
+set -eu
+
+SHORT=0
+[ "${1:-}" = "--short" ] && SHORT=1
+
+MODEL="unknown"
+if [ -r /proc/device-tree/model ]; then
+	MODEL=$(tr -d '\000' </proc/device-tree/model)
+fi
+
+TREBLE="stock-gpt"
+if [ -e /dev/disk/by-partlabel/vendor ] || [ -e /dev/disk/by-partlabel/vendor_a ]; then
+	TREBLE="treble-vendor-gpt"
+fi
+
+# Prefer live raw modem partition header when readable, then extracted/packaged files.
+VER_STR=""
+for raw_mod in /dev/disk/by-partlabel/modem /dev/disk/by-partlabel/modem_a; do
+	if [ -b "$raw_mod" ] && [ -r "$raw_mod" ]; then
+		v=$(dd if="$raw_mod" bs=64k count=64 2>/dev/null | \
+			grep -ao 'MPSS\.AT\.[0-9A-Za-z._-]*' | head -n 1 || true)
+		if [ -n "$v" ]; then
+			VER_STR="$v"
+			break
+		fi
+	fi
+done
+
+if [ -z "$VER_STR" ]; then
+	for cand in \
+		/lib/firmware/updates/qcom/msm8998/joan/modem.b00 \
+		/lib/firmware/updates/qcom/msm8998/joan/mba.mbn \
+		/usr/lib/firmware/qcom/msm8998/joan/modem.b00 \
+		/usr/lib/firmware/qcom/msm8998/joan/mba.mbn \
+		/lib/firmware/qcom/msm8998/joan/modem.b00 \
+		/lib/firmware/qcom/msm8998/joan/mba.mbn; do
+		if [ -r "$cand" ]; then
+			v=$(grep -ao 'MPSS\.AT\.[0-9A-Za-z._-]*' "$cand" 2>/dev/null | head -n 1 || true)
+			if [ -n "$v" ]; then
+				VER_STR="$v"
+				break
+			fi
+		fi
+	done
+fi
+
+PIE_STATE=2
+VER_NOTE="Baseband-Status unbekannt"
+case "$VER_STR" in
+	*MPSS.AT.2.5*|*MPSS.AT.3.*)
+		PIE_STATE=1
+		VER_NOTE="Pie-Baseband erkannt"
+		;;
+	*MPSS.AT.2.0.c1-*)
+		PIE_STATE=0
+		VER_NOTE="WARNUNG: Altes Nougat/Oreo-Baseband erkannt (Android-9-Pie Modem/TZ/XBL empfohlen)"
+		;;
+	"")
+		VER_STR="MPSS-unbekannt"
+		;;
+esac
+
+if [ "$SHORT" = 1 ]; then
+	printf '%s · %s · %s\n' "$MODEL" "$VER_STR" "$VER_NOTE"
+	[ "$PIE_STATE" = 0 ] && exit 2 || exit 0
+fi
+
+printf '=== LG V30 (joan) Bootloader, Baseband & GPT Check ===\n'
+printf 'Device Tree Model : %s\n' "$MODEL"
+printf 'Baseband / MPSS   : %s (%s)\n' "$VER_STR" "$VER_NOTE"
+printf 'UFS GPT Layout    : %s (UUID/Label-Mount kompatibel)\n' "$TREBLE"
+if [ -e /dev/disk/by-partlabel/boot ]; then
+	bdev=$(basename "$(readlink -f /dev/disk/by-partlabel/boot)")
+	if [ -r "/sys/class/block/$bdev/size" ]; then
+		sectors=$(cat "/sys/class/block/$bdev/size")
+		bsize=$((sectors * 512))
+	else
+		bsize=$(blockdev --getsize64 /dev/disk/by-partlabel/boot 2>/dev/null || echo "?")
+	fi
+	printf 'Boot Partition    : %s bytes (LG aboot fastboot limit: 32108544 bytes)\n' "$bsize"
+fi
+
+case "$PIE_STATE" in
+	1) exit 0 ;;
+	0) exit 2 ;;
+	*) exit 1 ;;
+esac

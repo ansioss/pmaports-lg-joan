@@ -1,6 +1,9 @@
 #!/bin/sh
 # Give GNOME Calls its account for joan-imsd's local SIP bridge, once per user.
 # The call itself is carrier VoLTE; the password only guards a loopback socket.
+case "${XDG_CURRENT_DESKTOP:-}" in
+	*KDE*|*Plasma*) exit 0 ;;
+esac
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/calls/sip-account.cfg"
 [ -e "$cfg" ] && exit 0
 

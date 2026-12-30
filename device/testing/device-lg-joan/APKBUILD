@@ -2,9 +2,9 @@
 # Contributor: AnsiOSS <ansioss@posteo.de>
 maintainer="Lance <Gero3977@gmail.com>"
 pkgname=device-lg-joan
-pkgdesc="LG V30 (H930, US998, H932PR and other non-H932)"
+pkgdesc="LG V30 (European H930 / H930DS and global H930G/H930D)"
 pkgver=1
-pkgrel=43
+pkgrel=44
 url="https://postmarketos.org"
 license="MIT AND GPL-2.0-or-later"
 provides="device-lge-joan=$pkgver-r$pkgrel"
@@ -12,38 +12,10 @@ replaces="device-lge-joan"
 arch="aarch64"
 options="!check !archcheck"
 depends="
-	alsa-ucm-conf-lg-joan>=1.0-r21
-	bluez
-	bootmac
-	firmware-lg-joan
+	$pkgname-common=$pkgver-r$pkgrel
 	firmware-lg-joan-h930
-	firmware-lg-joan-initramfs
-	firmware-qcom-adreno-a530
-	flock
-	fm-radio
-	fstrim
-	gnome-sound-recorder
-	iw
-	joan-adsp-watchdog
-	lg-joan-cellular-data
-	lg-joan-volte
-	libsecret
-	linux-lg-joan>=7.3.0-r4
-	megapixels
-	mkbootimg
-	neard
-	nfc-tags
-	pipewire-alsa
-	pipewire-pulse
+	linux-lg-joan>=7.3.0-r5
 	postmarketos-base
-	postmarketos-base-ui-audio-backend-pipewire
-	postmarketos-usb-moded-default-profile-developer
-	pwvucontrol
-	py3-gobject3
-	python3
-	sns-reg
-	soc-qcom
-	wireplumber
 "
 makedepends="devicepkg-dev"
 install="
@@ -54,6 +26,7 @@ install="
 "
 triggers="$pkgname-plasma-mobile.trigger=/usr/lib/qt6/qml/org/kde/plasma/private/mobileshell:/usr/share/plasma/shells/org.kde.plasma.mobileshell:/usr/bin"
 subpackages="
+	$pkgname-common:common
 	$pkgname-waydroid
 	$pkgname-plasma-mobile:plasma_mobile
 	$pkgname-phosh:phosh
@@ -108,11 +81,18 @@ source="
 	joan-charge-limit
 	joan-charge-limit.service
 	joan-charge-limit.timer
+	joan-check-bootloader
+	joan-dap-ctl
+	joan-dap-main.qml
 	joan-dap-profile
+	joan-dap-restore.service
+	joan-dap-settings
 	joan-dap.conf
 	joan-dconf-profile
 	joan-edge-back.service
 	joan-edge-backd
+	joan-extract-modem-fw
+	joan-extract-modem-fw.service
 	joan-firefox-alias.desktop
 	joan-firefox-chrome.manifest
 	joan-fix-plasma-mpris
@@ -127,9 +107,13 @@ source="
 	joan-lock-scale
 	joan-lock-scale.service
 	joan-phosh-start
+	joan-prepare-firstboot
 	joan-qcom-shutdown
 	joan-qcom-shutdown.service
+	joan-regdomain
+	joan-regdomain.service
 	joan-reject-earpiece-default.lua
+	joan-select-variant
 	joan-suspend-audio-check
 	joan-sync-plasma-shell
 	joan-touch-boost.service
@@ -153,6 +137,8 @@ source="
 	mts-metadata.json
 	not-greeter.conf
 	org.joan.EdgeBack.service
+	org.joan.dap.policy
+	org.joan.dap.settings.desktop
 	org.neard.service
 	phosh-locked.conf
 	phosh-start-timeout.conf
@@ -171,162 +157,229 @@ build() {
 
 package() {
 	devicepkg_package $startdir $pkgname
+}
+
+common() {
+	pkgdesc="Shared Hi-Fi Quad-DAC, power, shutdown, Wi-Fi & mobile UX stack for all LG V30 variants"
+	replaces="device-lg-joan<1-r44 device-lg-joan-h932<1-r19"
+	depends="
+		alsa-ucm-conf-lg-joan>=1.0-r22
+		alsa-utils
+		bluez
+		bootmac
+		firmware-lg-joan
+		firmware-lg-joan-initramfs
+		firmware-qcom-adreno-a530
+		flock
+		fm-radio
+		fstrim
+		gnome-sound-recorder
+		iw
+		joan-adsp-watchdog
+		lg-joan-cellular-data
+		lg-joan-volte
+		libsecret
+		linux-lg-joan>=7.3.0-r5
+		megapixels
+		mkbootimg
+		neard
+		nfc-tags
+		pipewire-alsa
+		pipewire-pulse
+		polkit
+		postmarketos-base
+		postmarketos-base-ui-audio-backend-pipewire
+		postmarketos-usb-moded-default-profile-developer
+		pwvucontrol
+		py3-gobject3
+		python3
+		sns-reg
+		soc-qcom
+		wireplumber
+	"
 
 	# BFQ for microSD rootfs, native SCSI UNMAP discard + weekly fstrim for UFS 2.1.
 	install -Dm644 "$srcdir"/90-joan-bfq.rules \
-		"$pkgdir"/usr/lib/udev/rules.d/90-joan-bfq.rules
+		"$subpkgdir"/usr/lib/udev/rules.d/90-joan-bfq.rules
 	install -Dm644 "$srcdir"/60-ufs-unmap.rules \
-		"$pkgdir"/usr/lib/udev/rules.d/60-ufs-unmap.rules
+		"$subpkgdir"/usr/lib/udev/rules.d/60-ufs-unmap.rules
 	install -Dm644 "$srcdir"/joan-fstrim.service \
-		"$pkgdir"/usr/lib/systemd/system/joan-fstrim.service
+		"$subpkgdir"/usr/lib/systemd/system/joan-fstrim.service
 	install -Dm644 "$srcdir"/joan-fstrim.timer \
-		"$pkgdir"/usr/lib/systemd/system/joan-fstrim.timer
+		"$subpkgdir"/usr/lib/systemd/system/joan-fstrim.timer
 
 	# USB runtime PM, RAM/zram sysctl, journald flash cap, fast reboot timeouts.
 	install -Dm644 "$srcdir"/91-joan-usb-runtime-pm.rules \
-		"$pkgdir"/usr/lib/udev/rules.d/91-joan-usb-runtime-pm.rules
+		"$subpkgdir"/usr/lib/udev/rules.d/91-joan-usb-runtime-pm.rules
 	install -Dm644 "$srcdir"/60-joan-ram.conf \
-		"$pkgdir"/etc/sysctl.d/60-joan-ram.conf
+		"$subpkgdir"/etc/sysctl.d/60-joan-ram.conf
 	install -Dm644 "$srcdir"/50-joan-storage.conf \
-		"$pkgdir"/usr/lib/systemd/journald.conf.d/50-joan-storage.conf
+		"$subpkgdir"/usr/lib/systemd/journald.conf.d/50-joan-storage.conf
 	install -Dm644 "$srcdir"/50-joan-fast-reboot.conf \
-		"$pkgdir"/usr/lib/systemd/system.conf.d/50-joan-fast-reboot.conf
+		"$subpkgdir"/usr/lib/systemd/system.conf.d/50-joan-fast-reboot.conf
 	install -Dm644 "$srcdir"/50-joan-user-fast-reboot.conf \
-		"$pkgdir"/usr/lib/systemd/user.conf.d/50-joan-fast-reboot.conf
+		"$subpkgdir"/usr/lib/systemd/user.conf.d/50-joan-fast-reboot.conf
 
 	# Factory IEEE Wi-Fi & Bluetooth MAC loader from FTM ("BSP Forever"),
-	# WoWLAN sleep hook, NetworkManager Wi-Fi stability & local polkit rule.
+	# WoWLAN sleep hook, automatic 5 GHz regdomain, on-device firmware
+	# extractor, variant/bootloader helpers, and clean QCOM shutdown service.
 	install -Dm755 "$srcdir"/joan-ftm-mac \
-		"$pkgdir"/usr/libexec/joan-ftm-mac
+		"$subpkgdir"/usr/libexec/joan-ftm-mac
 	install -Dm644 "$srcdir"/10-joan-ftm.conf \
-		"$pkgdir"/usr/lib/systemd/system/bootmac@.service.d/10-joan-ftm.conf
+		"$subpkgdir"/usr/lib/systemd/system/bootmac@.service.d/10-joan-ftm.conf
 	install -Dm755 "$srcdir"/joan-wowlan-sleep \
-		"$pkgdir"/usr/lib/systemd/system-sleep/10-joan-wowlan
+		"$subpkgdir"/usr/lib/systemd/system-sleep/10-joan-wowlan
 	install -Dm644 "$srcdir"/90-joan-wowlan.conf \
-		"$pkgdir"/usr/lib/NetworkManager/conf.d/90-joan-wowlan.conf
+		"$subpkgdir"/usr/lib/NetworkManager/conf.d/90-joan-wowlan.conf
 	install -Dm644 "$srcdir"/50-joan-networkmanager.rules \
-		"$pkgdir"/usr/share/polkit-1/rules.d/50-joan-networkmanager.rules
+		"$subpkgdir"/usr/share/polkit-1/rules.d/50-joan-networkmanager.rules
+	install -Dm644 "$srcdir"/org.joan.dap.policy \
+		"$subpkgdir"/usr/share/polkit-1/actions/org.joan.dap.policy
 	install -Dm755 "$srcdir"/joan-qcom-shutdown \
-		"$pkgdir"/usr/libexec/joan-qcom-shutdown
+		"$subpkgdir"/usr/libexec/joan-qcom-shutdown
 	install -Dm644 "$srcdir"/joan-qcom-shutdown.service \
-		"$pkgdir"/usr/lib/systemd/system/joan-qcom-shutdown.service
+		"$subpkgdir"/usr/lib/systemd/system/joan-qcom-shutdown.service
+	install -Dm755 "$srcdir"/joan-regdomain \
+		"$subpkgdir"/usr/libexec/joan-regdomain
+	install -Dm644 "$srcdir"/joan-regdomain.service \
+		"$subpkgdir"/usr/lib/systemd/system/joan-regdomain.service
+	install -Dm755 "$srcdir"/joan-extract-modem-fw \
+		"$subpkgdir"/usr/sbin/joan-extract-modem-fw
+	install -Dm644 "$srcdir"/joan-extract-modem-fw.service \
+		"$subpkgdir"/usr/lib/systemd/system/joan-extract-modem-fw.service
+	install -Dm755 "$srcdir"/joan-check-bootloader \
+		"$subpkgdir"/usr/bin/joan-check-bootloader
+	install -Dm755 "$srcdir"/joan-select-variant \
+		"$subpkgdir"/usr/sbin/joan-select-variant
+	install -Dm755 "$srcdir"/joan-prepare-firstboot \
+		"$subpkgdir"/usr/sbin/joan-prepare-firstboot
 
 	# Hi-Fi DAP power, responsiveness & audio stack: native 44.1..384 kHz
 	# PipeWire clock switching, active-audio sleep inhibitor, touch/power-key
-	# CPU/GPU boost, Zygote-style library preloader, charge threshold & DAP CLI.
+	# CPU/GPU boost, Zygote-style library preloader, charge threshold & DAP CLI/CTL.
 	install -Dm644 "$srcdir"/joan-dap.conf \
-		"$pkgdir"/etc/joan-dap.conf
+		"$subpkgdir"/etc/joan-dap.conf
 	install -Dm644 "$srcdir"/50-joan-hires-dap.conf \
-		"$pkgdir"/usr/share/pipewire/pipewire.conf.d/50-joan-hires-dap.conf
+		"$subpkgdir"/usr/share/pipewire/pipewire.conf.d/50-joan-hires-dap.conf
 	install -Dm644 "$srcdir"/50-joan-hires-client.conf \
-		"$pkgdir"/usr/share/pipewire/pipewire-pulse.conf.d/50-joan-hires-dap.conf
+		"$subpkgdir"/usr/share/pipewire/pipewire-pulse.conf.d/50-joan-hires-dap.conf
 	install -Dm644 "$srcdir"/50-joan-hires-client.conf \
-		"$pkgdir"/usr/share/pipewire/client.conf.d/50-joan-hires-dap.conf
+		"$subpkgdir"/usr/share/pipewire/client.conf.d/50-joan-hires-dap.conf
 	install -Dm755 "$srcdir"/joan-audio-inhibit \
-		"$pkgdir"/usr/libexec/joan-audio-inhibit
+		"$subpkgdir"/usr/libexec/joan-audio-inhibit
 	install -Dm644 "$srcdir"/joan-audio-inhibit.service \
-		"$pkgdir"/usr/lib/systemd/system/joan-audio-inhibit.service
+		"$subpkgdir"/usr/lib/systemd/system/joan-audio-inhibit.service
 	install -Dm755 "$srcdir"/joan-suspend-audio-check \
-		"$pkgdir"/usr/libexec/joan-suspend-audio-check
+		"$subpkgdir"/usr/libexec/joan-suspend-audio-check
 	install -Dm644 "$srcdir"/10-joan-audio-guard.conf \
-		"$pkgdir"/usr/lib/systemd/system/systemd-suspend.service.d/10-joan-audio-guard.conf
+		"$subpkgdir"/usr/lib/systemd/system/systemd-suspend.service.d/10-joan-audio-guard.conf
 	install -Dm755 "$srcdir"/joan-touch-boostd \
-		"$pkgdir"/usr/libexec/joan-touch-boostd
+		"$subpkgdir"/usr/libexec/joan-touch-boostd
 	install -Dm644 "$srcdir"/joan-touch-boost.service \
-		"$pkgdir"/usr/lib/systemd/system/joan-touch-boost.service
+		"$subpkgdir"/usr/lib/systemd/system/joan-touch-boost.service
 	install -Dm755 "$srcdir"/joan-app-preload \
-		"$pkgdir"/usr/libexec/joan-app-preload
+		"$subpkgdir"/usr/libexec/joan-app-preload
 	install -Dm644 "$srcdir"/joan-app-preload.service \
-		"$pkgdir"/usr/lib/systemd/system/joan-app-preload.service
+		"$subpkgdir"/usr/lib/systemd/system/joan-app-preload.service
 	install -Dm755 "$srcdir"/joan-charge-limit \
-		"$pkgdir"/usr/bin/joan-charge-limit
+		"$subpkgdir"/usr/bin/joan-charge-limit
 	install -Dm644 "$srcdir"/joan-charge-limit.service \
-		"$pkgdir"/usr/lib/systemd/system/joan-charge-limit.service
+		"$subpkgdir"/usr/lib/systemd/system/joan-charge-limit.service
 	install -Dm644 "$srcdir"/joan-charge-limit.timer \
-		"$pkgdir"/usr/lib/systemd/system/joan-charge-limit.timer
+		"$subpkgdir"/usr/lib/systemd/system/joan-charge-limit.timer
 	install -Dm644 "$srcdir"/92-joan-charge-limit.rules \
-		"$pkgdir"/usr/lib/udev/rules.d/92-joan-charge-limit.rules
+		"$subpkgdir"/usr/lib/udev/rules.d/92-joan-charge-limit.rules
 	install -Dm755 "$srcdir"/joan-dap-profile \
-		"$pkgdir"/usr/bin/joan-dap-profile
+		"$subpkgdir"/usr/bin/joan-dap-profile
+	install -Dm755 "$srcdir"/joan-dap-ctl \
+		"$subpkgdir"/usr/libexec/joan-dap-ctl
+	ln -s joan-dap-ctl \
+		"$subpkgdir"/usr/libexec/joan-dap-admin
+	ln -s ../libexec/joan-dap-ctl \
+		"$subpkgdir"/usr/bin/joan-dap-ctl
+	install -Dm644 "$srcdir"/joan-dap-restore.service \
+		"$subpkgdir"/usr/lib/systemd/user/joan-dap-restore.service
 
 	# Suppress spurious usb-moded-notify startup toast when UDC is unattached.
 	install -Dm755 "$srcdir"/joan-usb-moded-notify \
-		"$pkgdir"/usr/libexec/joan-usb-moded-notify
+		"$subpkgdir"/usr/libexec/joan-usb-moded-notify
 	install -Dm644 "$srcdir"/50-joan-attached-only.conf \
-		"$pkgdir"/usr/lib/systemd/user/usb-moded-notify.service.d/50-joan-attached-only.conf
+		"$subpkgdir"/usr/lib/systemd/user/usb-moded-notify.service.d/50-joan-attached-only.conf
 
 	# Kernel command-line additions (mem_sleep_default=s2idle, ramoops, etc.).
 	install -Dm644 "$srcdir"/30-lg-joan.conf \
-		"$pkgdir"/usr/lib/kernel-cmdline.d/30-lg-joan.conf
+		"$subpkgdir"/usr/lib/kernel-cmdline.d/30-lg-joan.conf
 
-	# VoLTE account provisioning & greetd automatic boot login (Plasma Mobile & Phosh).
+	# VoLTE account provisioning, DAC preference restore & greetd autologin.
 	install -Dm755 "$srcdir"/joan-volte-account \
-		"$pkgdir"/usr/libexec/joan-volte-account
+		"$subpkgdir"/usr/libexec/joan-volte-account
 	install -Dm644 "$srcdir"/joan-volte-account.service \
-		"$pkgdir"/usr/lib/systemd/user/joan-volte-account.service
-	mkdir -p "$pkgdir"/etc/systemd/user/graphical-session.target.wants
+		"$subpkgdir"/usr/lib/systemd/user/joan-volte-account.service
+	mkdir -p "$subpkgdir"/etc/systemd/user/graphical-session.target.wants
 	ln -s /usr/lib/systemd/user/joan-volte-account.service \
-		"$pkgdir"/etc/systemd/user/graphical-session.target.wants/joan-volte-account.service
+		"$subpkgdir"/etc/systemd/user/graphical-session.target.wants/joan-volte-account.service
+	ln -s /usr/lib/systemd/user/joan-dap-restore.service \
+		"$subpkgdir"/etc/systemd/user/graphical-session.target.wants/joan-dap-restore.service
 
-	mkdir -p "$pkgdir"/etc/greetd
-	install -Dm755 -t "$pkgdir"/usr/libexec \
+	mkdir -p "$subpkgdir"/etc/greetd
+	install -Dm755 -t "$subpkgdir"/usr/libexec \
 		"$srcdir"/joan-greetd-autologin \
 		"$srcdir"/joan-autologin-session
 	install -Dm644 "$srcdir"/greetd-autologin.conf \
-		"$pkgdir"/usr/lib/systemd/system/greetd.service.d/zz-joan-autologin.conf
+		"$subpkgdir"/usr/lib/systemd/system/greetd.service.d/zz-joan-autologin.conf
 
 	local unit
 	for unit in sm.puri.Chatty-daemon mmsd-tng vvmd cellbroadcastd \
 			call-audio-idle-suspend-workaround udiskie; do
 		install -Dm644 "$srcdir"/not-greeter.conf \
-			"$pkgdir"/usr/lib/systemd/user/$unit.service.d/zz-joan-not-greeter.conf
+			"$subpkgdir"/usr/lib/systemd/user/$unit.service.d/zz-joan-not-greeter.conf
 	done
 
 	# Zero-conflict Firefox mobile UX: top URL bar, Android-style Back layer
 	# dismissal, touch Pull-to-Refresh, eager JS bytecode cache & Venus decode.
 	install -Dm644 "$srcdir"/joan-firefox-chrome.manifest \
-		"$pkgdir"/usr/lib/joan-firefox/chrome.manifest
-	install -Dm644 -t "$pkgdir"/usr/lib/joan-firefox \
+		"$subpkgdir"/usr/lib/joan-firefox/chrome.manifest
+	install -Dm644 -t "$subpkgdir"/usr/lib/joan-firefox \
 		"$srcdir"/JoanBackHandler.sys.mjs \
 		"$srcdir"/JoanPullToRefreshParent.sys.mjs \
 		"$srcdir"/JoanPullToRefreshChild.sys.mjs
 	local ffdir
 	for ffdir in firefox firefox-esr; do
 		install -Dm644 "$srcdir"/joan-hw-video.js \
-			"$pkgdir"/usr/lib/$ffdir/defaults/pref/joan-hw-video.js
+			"$subpkgdir"/usr/lib/$ffdir/defaults/pref/joan-hw-video.js
 		install -Dm644 "$srcdir"/00-joan-firefox-prefs.js \
-			"$pkgdir"/usr/lib/$ffdir/defaults/pref/00-joan-firefox-prefs.js
+			"$subpkgdir"/usr/lib/$ffdir/defaults/pref/00-joan-firefox-prefs.js
 		install -Dm644 "$srcdir"/joan-autoconfig.js \
-			"$pkgdir"/usr/lib/$ffdir/joan-autoconfig.js
+			"$subpkgdir"/usr/lib/$ffdir/joan-autoconfig.js
 	done
 
 	install -Dm644 "$srcdir"/60-joan-gst-rank.conf \
-		"$pkgdir"/etc/environment.d/60-joan-gst-rank.conf
+		"$subpkgdir"/etc/environment.d/60-joan-gst-rank.conf
 	install -Dm644 "$srcdir"/90-lg-joan.preset \
-		"$pkgdir"/usr/lib/systemd/system-preset/90-lg-joan.preset
+		"$subpkgdir"/usr/lib/systemd/system-preset/90-lg-joan.preset
 	install -Dm644 "$srcdir"/org.neard.service \
-		"$pkgdir"/usr/share/dbus-1/system-services/org.neard.service
+		"$subpkgdir"/usr/share/dbus-1/system-services/org.neard.service
 	install -Dm644 "$srcdir"/registry.conf \
-		"$pkgdir"/etc/sns-reg.d/registry.conf
+		"$subpkgdir"/etc/sns-reg.d/registry.conf
 	install -Dm644 "$srcdir"/73-joan-feedbackd.rules \
-		"$pkgdir"/usr/lib/udev/rules.d/73-joan-feedbackd.rules
+		"$subpkgdir"/usr/lib/udev/rules.d/73-joan-feedbackd.rules
 	install -Dm644 "$srcdir"/megapixels-lg-joan.conf \
-		"$pkgdir"/usr/share/megapixels/config/lg,joan.conf
+		"$subpkgdir"/usr/share/megapixels/config/lg,joan.conf
 
 	# WirePlumber ALSA & earpiece-guard configuration.
-	install -Dm644 -t "$pkgdir"/usr/share/wireplumber/wireplumber.conf.d \
+	install -Dm644 -t "$subpkgdir"/usr/share/wireplumber/wireplumber.conf.d \
 		"$srcdir"/53-joan-driver-priority.conf \
 		"$srcdir"/54-joan-no-mmap.conf \
 		"$srcdir"/55-joan-camera-names.conf \
 		"$srcdir"/58-joan-reject-earpiece-default.conf
 	install -Dm644 "$srcdir"/joan-reject-earpiece-default.lua \
-		"$pkgdir"/usr/share/wireplumber/scripts/joan-reject-earpiece-default.lua
+		"$subpkgdir"/usr/share/wireplumber/scripts/joan-reject-earpiece-default.lua
 }
 
 plasma_mobile() {
-	pkgdesc="KDE Plasma Mobile 6.8 UX, gesture physics & media controls for LG V30"
-	install_if="$pkgname=$pkgver-r$pkgrel postmarketos-ui-plasma-mobile"
-	depends="libcap-utils py3-dbus py3-gobject3 python3 shadow"
+	pkgdesc="KDE Plasma Mobile 6.8 UX, Quad-DAC settings app, gesture physics & media controls for LG V30"
+	install_if="$pkgname-common=$pkgver-r$pkgrel postmarketos-ui-plasma-mobile"
+	depends="kirigami libcap-utils polkit py3-dbus py3-gobject3 py3-qt6 python3 qt6-qtdeclarative shadow"
 	_pmb_recommends="firefox-esr mobile-config-firefox"
 
 	# System XDG defaults (/etc/xdg/lg-joan): 4% volume steps, 30s lock/display
@@ -380,7 +433,8 @@ plasma_mobile() {
 		"$subpkgdir"/etc/systemd/user/graphical-session.target.wants/joan-edge-back.service
 
 	# 60-fps spring/momentum mobiletaskswitcher, Android-14 JoanMediaCard,
-	# LockScreen Volume OSD Pill, lazy PIN keypad, and swipe/PIN mode CLI.
+	# LockScreen Volume OSD Pill, lazy PIN keypad, swipe/PIN CLI, and native
+	# Kirigami "Quad-DAC & Hardware" control center app.
 	install -Dm644 "$srcdir"/joan-firefox-alias.desktop \
 		"$subpkgdir"/usr/share/joan-plasma/applications/firefox.desktop
 	install -Dm644 "$srcdir"/mts-metadata.json \
@@ -401,11 +455,17 @@ plasma_mobile() {
 		"$subpkgdir"/usr/libexec/joan-sync-plasma-shell
 	install -Dm755 "$srcdir"/joan-lock-mode \
 		"$subpkgdir"/usr/bin/joan-lock-mode
+	install -Dm755 "$srcdir"/joan-dap-settings \
+		"$subpkgdir"/usr/bin/joan-dap-settings
+	install -Dm644 "$srcdir"/joan-dap-main.qml \
+		"$subpkgdir"/usr/share/joan-dap/main.qml
+	install -Dm644 "$srcdir"/org.joan.dap.settings.desktop \
+		"$subpkgdir"/usr/share/applications/org.joan.dap.settings.desktop
 }
 
 phosh() {
 	pkgdesc="Phosh shell scaling, gschema & dconf integration for LG V30"
-	install_if="$pkgname=$pkgver-r$pkgrel postmarketos-ui-phosh"
+	install_if="$pkgname-common=$pkgver-r$pkgrel postmarketos-ui-phosh"
 	depends="dconf"
 
 	install -Dm644 "$srcdir"/phosh-start-timeout.conf \
@@ -433,7 +493,7 @@ phosh() {
 
 waydroid() {
 	pkgdesc="Waydroid support for the LG V30"
-	install_if="$pkgname=$pkgver-r$pkgrel waydroid"
+	install_if="$pkgname-common=$pkgver-r$pkgrel waydroid"
 	depends="waydroid-nftrules"
 	mkdir -p "$subpkgdir"/etc/nftables.d
 	ln -s /usr/share/nftables.avail/51_waydroid.nft \
@@ -453,24 +513,24 @@ df8e60e6af33c21e2621c380ba4bf61faf12dbc9ec6e9a925b170139fa415f89eafe862217a5b73c
 76e20a999908672d32b8b5c06f6efaf9fefacdbdcefa55c1074373f8119392bc5f5d67f6ee4eaad962e08601c0fca8bb8fe3d97eb02570bcfc78bc853460994b  50-joan-fast-reboot.conf
 cd6cc1ec746e1f813aca746b1fa073e7bc7e01e53585c16a99fbe067d7b45b363e094991d1f2575a8d463814df7df1575dbd3508df5c697a0846f3ca64ba81e4  50-joan-hires-client.conf
 d56ee282ee6eea43a28203ed9dd6f7b0f2689850aed0a800bacf28e5494eacdb726b5df171a955988a284b51087b42e30cbd21435154a8d08edd39ecdc5a487e  50-joan-hires-dap.conf
-21e840c8471d163f66c65c62deb1b32d612cb8d167114a6446083701c077cea69c27d11676e54bc56fdbcc189da0e566e696ac879551a5ca6a11c92842bc0fa7  50-joan-networkmanager.rules
+2addd1796d63abbd593ec450670d4d9575475e4d58ce6746fb0e97ce7d27d3128bcd442b61770dfe2b95b5655627f5c15adb572132a05da3b4b2677929692711  50-joan-networkmanager.rules
 c29fc5c8c91dbeebd796a32ef371a6ba53f62796aa7a5efe01286f716629c91f597828dbb0aea5c2d6bdd0e5a35ae31ef2eb724ab3b606d75bd96c17f540cba9  50-joan-storage.conf
 713b904f36380a51bcb7f52923a02e8891adbcde7ad47073eed1819993bdc3319ff46fb45b5e63a78ded2febda3a19cfc2a4ccaef9355e92ba169cc2892b80cc  50-joan-user-fast-reboot.conf
 7074b0d87f54fa9c90383bca028f761a543f9c13d976b4c9096482ca98184fc5e82e922db8e339dc95d34d46c02f43dd726d9f8348ccbd801b13dfcf60b95bbe  53-joan-driver-priority.conf
-3eb6db1229047514cdce2de2fae44a85400229cbd2657963a2eaee428e051859f7a14c44f7c54e5d5ec4c20445c181c9ba68e360554475b50d40546009848901  54-joan-no-mmap.conf
+d01bdc5f027cb4ca3649357df113121e0b4e07b347ffd4b2f596ab5e5091977f1c1b104e02877cc458dbbf5d2eaeab1b7a1378de1711f010e1f79f32d7ada841  54-joan-no-mmap.conf
 a890f1f3d32a67465158c82eeee7acb071573b31e08a33c46893df78f2b169eb7a9425981d71bc4ff8733f2c88e4ad6a390bb6346bdef3a8c97d8824cf4df25a  55-joan-camera-names.conf
 3d5f463c594279f0f7c0f65a19ce2a788dfb6d54cd7c13cc6002d812c9b8b9d122593d88441bf98be3b1d64a8868ccfdad870b74f75ef8dac9d418cc6e361cfd  58-joan-reject-earpiece-default.conf
 6f16fa37174461cc3929b6d7129a76c1b0564300c05555a6e3acd792128718ad349982f36397f1e48be7858a9724970dd9049e95562242f24472cd496da8e181  60-joan-gst-rank.conf
 5aba9e219c681177f588b17d2768949b3a069e1e83e5aef15178bed465acbbe32f93d6f982cf51d13d19ff0061a3b68a0d9083411653640c81402784499af794  60-joan-plasma-fast.conf
 37905735bc017c4fabefa2ba7fa8494521619c70831d3aef7ad03b0ea5613b44ce8cb7742404381ec7f3ec89b2e4c4323a9cc2d277ae5bfe044e1c2e4c0c0ba6  60-joan-plasma-xdg.sh
-3ab3dae2ab6e1d92e175eccdb5e30c17571e424d588df8ee845bb91eaa2e8664fa7cce88962531e99a9f7a7f60a6b3013f8fec13370b1234c34cf8d06bef2330  60-joan-ram.conf
+c060bf7b3a6a764ee9f1cd654df45a6610c59fa82529c267cb189436c0d24a2c26d1578402ff87d672db93bf7a1ea3e63581e2ff978b9b0d658e28f610312e06  60-joan-ram.conf
 771d19ad5e97aefd152eaa42429561189bf75be56080df4af1bbecaafb6beae47b4421e45b539816ef0aa8f7f28b693494ff117877e97da8bf493b7184f15780  60-ufs-unmap.rules
 354f0f6d3295bdac8a8f393d0772532672a343ba9f774c03f75336becd81c8683d6d19296548c932b300807e4da8a465b04aa3b958677fc8ef93394d2db90e59  70-joan-uinput.rules
 2f2044e35d830cb3333277105df3b7e1071ac4b00aebc06e72f05bd6cd8ee4de0bd554be3f662de344346a423f1df411b107888c86bf0708845e953a71a0d0fa  73-joan-feedbackd.rules
 f023b2204b120e363547d26bbb4555dbe9fee5e104d0a18b475e2e6bb2bbd05eea0a5853797ceac37511f9f1aa81d4b1b7083384d1977f33b38b8120ec651853  89-joan-plasma-mobile.preset
 ce6ea306df8497e229cb598eff1dc9c29777900583aad7f46ac878bc00b46fcca16097e7673708639356f8b98fec6ff393623a8ab2ef6e765fb03be9767b4430  90-joan-bfq.rules
 e57a1a9121a6e2db6f894950aa1db74e0a3f99dea841f71597888756b6cf90ca2f4078eb2a1d363015db78d8ae422b115c87eff57cf28ea4f7d267f36c4bddce  90-joan-wowlan.conf
-b272a04cb752ba7b26bc1c9c17b321077118dc6c7c7052db863e8f586146617e12a540ab204541d28e68be54cc826391aa2d736aab7f78ff47c1062beef5a9ec  90-lg-joan.preset
+93b14e06d7c704acd885c25fc71bf6d59da694bbde536872e4f41eb359d0623d3f0311d34adf89ec4ac0987cf8df6b56a0748fd23e29c41349bee20d238e15c0  90-lg-joan.preset
 0f187e1f54ae388033051be0cd2866bc0a75c52f85ae7f312119d85b405b38204057c5c780429c7906aa6e3da3cc24f9487304cd96676069a063a63591ad3517  90_joan-brightness.gschema.override
 0e77afa86583922ba7a5e4abddbc754c85e35dc73e3487068cb1d161f99daf69ce8c944cd8286acb948ca792c16594eb4d52b205a2409c06539054726f960627  90_joan-calls.gschema.override
 2b4fb4dfea81da566dd084ef2cf75b109040226b0e04d959b3798111a1803b96ac97f32322d552aecb47fa6ac22f9e4861785ed8fa2cf9ee2a2a82d8287d5946  91-joan-usb-runtime-pm.rules
@@ -483,18 +543,25 @@ b272a04cb752ba7b26bc1c9c17b321077118dc6c7c7052db863e8f586146617e12a540ab204541d2
 9ae75f08018fc691a007c58723aadb16d3dd432414ef6c5e3f30c4280fa7e65b237f6e5c5805360b8d078b79648cbd9ac97899966753c5a30b5d56a81949d83f  greetd-autologin.conf
 a2db9b86c9d001b860d2e4bb76a1cc4825d8a0e197799c54fe78a3af2005a21e5c19b9a67d48dd550daee903ea4fcf121e244a8b5044e1616b6d055ad92ceb4d  joan-app-preload
 6b61b5103548f72bb617f6379e6b241cf60a9f2a13c0d774eccfae20b330c319c161404e5db1b9c53ffa00d4f9d53e808e0f64951b3b7e9fac2a3cdc232dba81  joan-app-preload.service
-7257a6d422217a7789972185f4dc2223b24af89a7d28ace09917962eba2703432547a3f84f094a0a937c166f81c8171c2fa8da4307b73fe9ae3edfe5de1802cc  joan-audio-inhibit
+6eb35c8fa635d04032fb50256e57f72d72eccb5dcb86d1e01081ddbec2bbdc8943a7bec202e46a9986b04c7bf8ddafaca9018fd84a278c02ea1c00a9290735c0  joan-audio-inhibit
 0e663c49a61f090b7ad97c293d3ebed84c734ed641432befcb200e1d242591eef38726f158c5943a3643213b603ca28ec11a68dcf06e9e6953012e6f0d312e64  joan-audio-inhibit.service
 3fc21bd375f8174a151aab0d2b3dd7a7bdd21f16de8ae49bfb8ffe88547a73b044fd51080ef4f5d0e79c5dd6a0da1b63e5c1e9b002001fbc12b9e0ae48de9fdf  joan-autologin-session
 581fef380078eb605762b7ab7f38ca2f9a4e37456e2cd94b87b245057ac8bd054d6c825059ba3c8de66227f77a05bec2d6dd9998b66ef3516f9a94b572e5e8e6  joan-autoconfig.js
-70c8e8c310ffb0b3581e811605daf56458ea9e6c9490980a28be3de4ddbc74143242f964d437de3b48516f7546a63cd05385c12f52466e2e5997c1cb07ae53cf  joan-charge-limit
+464ad7c1524e2851132976ebd90f84e03f1507108897d98709869f5328c60371e3dfe5835c12a4df3921ff2dbab6202f1ab3d19408845b6cb8a05e04d4127631  joan-charge-limit
 ff9c4feb04e186f2ab6036dbc348fe9e6b3105f47121e0cb2956975ed2775f150ca21fe47668d8a73a9b7bc74bf2372aaa61091498efa5197f7636013c0e1544  joan-charge-limit.service
 c675b5363e0e9beb67b9e2eb29c5dc838a3a5eefab93a924bef31d8f76ef3e357ada0ff07724e2a2e8c770d224ac179779210193a380a056a35ca429b9dff2ca  joan-charge-limit.timer
+8d2104b63b750e168238cceb2c1b284c7915f32c959a0dbfcb10b91e35f928142318d35e9b55c41a176a47695f764e61af6af391673503247a06dcb0ad5ea985  joan-check-bootloader
+47c27f047640eed1d2f357e7264827a565b84fd877af1121fc8b57b31073c1b41df2cc9bbc8c363fc9e8c8052a979eb345c458c98fcbd7d03bacfa58b63871f8  joan-dap-ctl
+48b67c6399cb058394a148e16ce5894e9f148fed5f907ea708afdb34f5912149c28892b0d66a72f5b27f8172098b3d8297545148a85f2650b07b104982057e8e  joan-dap-main.qml
 db5d61de960228a3a594ee6432c517a7c23c409175998a3f359b5ba3b8bee2b108b4025c66e159a1d47670aab21bfcf59c3f0cfceb9b042354463e88667a0a78  joan-dap-profile
-b718bc5da1e4ea5eef05fa4139920fb5f9fab69f8fe2d66d467020ecc6eb30fc5334e1ac9352d952296c05867864be68728fe43571ea4c63ed598ed966be26cf  joan-dap.conf
+43b631ce474665bbe6b8500ca9a313f6374488f5090147bc5badf004746e54f7d49f31082731803520b8081fe50cc4262145bd4cf5432e31d9fd3c516d38973c  joan-dap-restore.service
+21ae146d5427efd95db6c5b7ab8bf634eed4c8b8a9a9927a631f616fa53628d5a64d3ea17c0f83a216bbdbad51adb754520b88c17d455968c4ab455aef7e6263  joan-dap-settings
+dca73ed28a62181b567d03dfc3ee061f124207afb05ccad92eadb00ca3efcde205d0b87b1b908ade66eb300f2d4a14de63af6714437234ceb2c3de412ebacdc6  joan-dap.conf
 226ef29cced7271d503ae29580fa189994067aa174903844b1bcc619d1e33e6038e5d9d3dd6d502505fdb966489605227323cba37db2d5287b6317ad2d31480e  joan-dconf-profile
 49fdad9684b3169fcfe22af1f4fa7e06c04babec915e55ddae7a7d6a7b431f04e2de4126921d9c6a42e6cf3b541e923fa02b73b4247337e73f5664d68efd2565  joan-edge-back.service
 5db4d518be3406bd3ea498671163ba67a67e916fe00a3d612884c05911fc12effdd0be54a55a6e664eb7c0ace2571d01cef3fda1232b2bc388f9ad3a2c5d9adc  joan-edge-backd
+085c56f4e576b9e011f1e55031e62201b6fad1fda71ef78053d0e69a267b1e170055bd2ed83cb10ee3a96007a2580b5550d0ef903343ea612f584b4445052663  joan-extract-modem-fw
+8d52be3952664f4178986d33fb1dca20c4876b8a72218e8a7269c76a32004b5fb3003088bd57661ffb0f3b1a00a3cc31fddac142e98c1a3b2e772cd89677db66  joan-extract-modem-fw.service
 3d0d6669a8477b7728d04a5eb2789b6fc44fd885574cc1638604ad530bd95fb5c01701dbc1c6e6abf8e7e75bf3a1d857ed58b688937d31a17985f5d8907a277d  joan-firefox-alias.desktop
 b08bdceb5076db408f6551fb2d3b357b486385924c3b9a8e2d92cf653a7da3832bd83bd97c0d69f11022ec9bb953726afbe4e637c00950f741068c802c468081  joan-firefox-chrome.manifest
 14f2285f3006a5e40a682215290ff8b98bc6e0b5ea7bc52dc219fa23156fcecedd053867224cb8b1c584ff0bdd81ce82768dfe633ff7e556adc03ecec71eec05  joan-fix-plasma-mpris
@@ -509,15 +576,19 @@ e78afab9283be492c99982ce8dcf187f177796485d2d66f41a316de6bea181944734105d98cc3b37
 0576c0897d3554b69b927c84c6841c0f06497e273f3b6efce802719cbc6e9c9455d087d963fbc30aaf8564b923905f50bca0c0c0a1e6659986ee242e6b4bcd55  joan-lock-scale
 ab2f4f75d34677222d39b7dd79229143fd1c65e613bf71773368d004a74e6a15cddbcca42a81a073c0b9c2ff5733ec15659f7557d561167e5a9e25d85052f7ee  joan-lock-scale.service
 bd1fa7261b486df6f899ec167aa97b6161998ad5d4573a377d1e5f92f305397165bd8aa9f04ab25852246829b80c57d1b2a92abbdcfebf021700e762dd886eb3  joan-phosh-start
+7531e5e35a0a3885376401ef66e8fc90b034ed4cbc814147c538d775db6dffcf9a206aa8a140100a0ec11aa137a746fbfe22c05e223069321104c394978d34e1  joan-prepare-firstboot
 291a9167ac278d527d9c07a7d171692eaa16609f9ecb868c9a975af43a0f29800c2b941f9c3e170e64b2d428d517806c73c4a894b9d7a6c95ff1f53db69c583b  joan-qcom-shutdown
 3c40565be6890330c2a5b68849a4c03fbfc0cb8bcf36253f595bf6aca856e323676a7f1c19b5f6dd9ddcf6814d3964b316278c2fd49b7d0d54cb53b9ba719706  joan-qcom-shutdown.service
+c9b3d3f96ca5467e2f535ccd81f11de62f60c36ef7e8d0657b5e9990e2e8c6df15a2729fda6f3e246cfd1ec89e0f1a1333bb760c35bef862a3b84f2d43c5ba24  joan-regdomain
+20c6d4f61c58816930275d77f684ebdf2d0f8b51e2f771de8c5e243c3ec531501a90d4ea1c617d80d97be24dcb5aa313edad8c6d9d35695dd0650cdc43d0b020  joan-regdomain.service
 bda2b5e3a16c269a2560efdbd991cd467923cd2e99b96e7f2693e885d3453aff3b83f7bbbb21f31c9195d64204991729de181e8f7ca5e22b3c7ad3776aa833b6  joan-reject-earpiece-default.lua
+24435518a287144b8fba221f3efbca41e47a17df2242833fd8e83d776aa8d875358948e6045b64b82a7c9bdd33b9f0d4c9009a9836d315eab008e8ad35934a0b  joan-select-variant
 9d84a7c00fb9493c96a6a06dddb409be402b2e7ba11da77d4126f50b207c97195b8aaff9e6b4bc6c52b58e9af87eca0ca28046f4094d79bfd1f23fe627bf759c  joan-suspend-audio-check
 57406b7cf53febcdd3b8664549e1a8ba3a46e56d7be5794a213f30e59024ee4e6bafbf93c2c5b49f7c1afa85403a61fda825cdbcf0e30c6eece9670d58549096  joan-sync-plasma-shell
 f2f0a75eebbab48799501427ea89079c4eac4e30dba2791830c99ab49ee7555eebc71262771f81832afc040794cdae018d683185d30e3f66b9035a43a9789fb1  joan-touch-boost.service
-f7d5498d55b66a44da2cecafa390176926b624fefee9dc5d6ef7ece6fb07035db1ab6148c308678f13c5e503069d176a81179296f9b49f1a024a53f27c19e008  joan-touch-boostd
+5b1cd299034128c9c7315a1403b8829f09f82714eb253f44dfad6b25d9377586c89799da64a1ce73765e8ba91decdf36f3fbfe1ec6c52558360c32aa2ac948fb  joan-touch-boostd
 93656d82bbb2a99f27645af984c52299920143337e4550e53f2cfc0aa149491eb022ccd68c3bb9d60e4a18b43803499dcc81b4ef69342b034532dce59433ff16  joan-usb-moded-notify
-471fc2d1e38243efc0350bcba61a215c75c06dd909e200afda2ba7bfcb114857ef1b469fdc871f52316fd6a51f76ba60d2b73a7c5c8cc07f8e511ab50098be38  joan-volte-account
+ff734a679ceeb91732897d094f9b275c2bd57171103a8806b424eae85d87fda6d15e423fe92e272572eb4389d1f1a47b337a7114e55bd471b61be17cb302a847  joan-volte-account
 f44cc88048fa6b16d436c1b28e11f11f10c8cbe9aff1841f9bac548b6d6fd82fdb86748fd5e241dfce5eb88fdb6ec928b0f8c1efc922fb3e37570f625bf74d92  joan-volte-account.service
 3f6727ee4ad234ea5c885827fc556454f198395b04590311c238ce278d76384a228d6cd714f7405e6a0ea5468c040d23c12d4fee32fbe70873ea1fbcbc2f91ac  joan-wowlan-sleep
 d401714fcf36fb340e5d65ee16a948e2b9580c5cd2998979f6c521a8fbaccd210371d3e3c0e5edf18b0be46f7a609d435c85a86b4c7198c857e5210cd18acab4  ls-FlickContainer.qml
@@ -535,6 +606,8 @@ ee7c22b1831832839a0034eceb220f7ed51752e7f90b7ffb3fb646c7d8d395e3a96174d692622af3
 96202e3bac0b63a7705c7acbb3ed5ba4718dde940bae7d6fb774a45bb7590168cf96a75ffc42e1285233bbee85c273cb636c81c7d2e8404679af0b681ab8f27e  mts-metadata.json
 030f419f15294868e1b595d92ae2e4c6bd78a53b3ec5a5ab8083cf2ae1d5498ea28d5cca4dba07f9c81e6774e30ee1dacdf714b43982358caa8bddbfc48f1d74  not-greeter.conf
 373aeaa3ad8159d7f667625e624cca6015861672643f9f282ff8d6f7ce0d91996b5578e455a498df40b0c2c99db88ceaf2a698e1480718335e6906a13c13112f  org.joan.EdgeBack.service
+c7d8f03e098e427e65be1b75bb7796bbb3f0f783ebf4ec5a7c95162d0075b5b206a1b015fd235e8f7853feac80a49859d8eea17f335b1d965c372e95b09b0485  org.joan.dap.policy
+1741a0c808c26629bd3545fd74887a76f73920d772059dd2c51a96e54eb056b6dd0b72aa5d83e939db97de0843bb433626e461422bdf0e9d45a6a4509dac67fb  org.joan.dap.settings.desktop
 7b2632a017b291a84c15694a52afc56c57cb5d79ad48bd217078ff75b35904abad0dba4c3e5ff258adad125a7cd2619033782ec14e52572f85568377764b4dea  org.neard.service
 793364f55fd3b49b46e6a745f7c4b2aa0246c828bcf321ea6161ca75edc5863da8624a25fe601b105473029da025d841c4ef0506c229360b91dc01acd2d1c4f2  phosh-locked.conf
 4ac81d5bd50abadd9e123d115d2ab633243cb7c72336d14ef884523fbf20f3ab56bd0722163bd2e080ba4036daf6ea27f13ec3d6515adf847fda2edccd362fa5  phosh-start-timeout.conf

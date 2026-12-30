@@ -1,4 +1,11 @@
 # Default services for the LG V30 (joan).
+# On-device factory modem/DSP/WLAN firmware extractor (auto-runs only if
+# packaged firmware blobs are absent).
+enable joan-extract-modem-fw.service
+
+# Automatic timezone-based 5 GHz Wi-Fi regulatory domain configuration.
+enable joan-regdomain.service
+
 # NFC: nxp-nci drives the PN547 through the kernel NFC subsystem; neard is
 # the daemon that exposes it to userspace.
 enable neard.service

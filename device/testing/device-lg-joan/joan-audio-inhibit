@@ -1,72 +1,257 @@
-#!/bin/sh
+#!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
 # SPDX-License-Identifier: MIT
-# Hold a systemd-logind sleep/idle inhibitor whenever any ALSA playback PCM is
-# RUNNING (unless INHIBIT_SUSPEND_ON_AUDIO=0 in /etc/joan-dap.conf).
-# Prevents logind from emitting PrepareForSleep(true) -- which would otherwise
-# cause NetworkManager to tear down Wi-Fi every 15 min during streaming before
-# systemd-suspend.service's ExecCondition runs.
-set -eu
+# Event-driven systemd-logind sleep inhibitor for LG V30 (joan) Hi-Res audio.
+# Watches /dev/snd via Linux inotify (IN_OPEN | IN_CLOSE) so idle standby incurs
+# ZERO timer wakeups per hour (blocking indefinitely in poll(None) whenever all
+# ALSA playback substreams are closed).
 
-CONF=/etc/joan-dap.conf
-inh_pid=""
-grace=0
+import ctypes
+from glob import glob
+import os
+import select
+import signal
+import struct
+import subprocess
+import sys
 
-release_inhibitor() {
-	if [ -n "$inh_pid" ]; then
-		kill "$inh_pid" 2>/dev/null || true
-		wait "$inh_pid" 2>/dev/null || true
-		inh_pid=""
-	fi
-}
+CONF_PATH = "/etc/joan-dap.conf"
+FORCE_SUSPEND_FLAG = "/run/joan-force-suspend"
+DEV_DIR = b"/dev"
+SND_DIR = b"/dev/snd"
 
-cleanup() {
-	release_inhibitor
-	exit 0
-}
+IN_CLOSE_WRITE = 0x00000008
+IN_CLOSE_NOWRITE = 0x00000010
+IN_OPEN = 0x00000020
+IN_MOVED_TO = 0x00000080
+IN_CREATE = 0x00000100
+IN_DELETE_SELF = 0x00000400
+IN_MOVE_SELF = 0x00000800
+IN_IGNORED = 0x00008000
+IN_NONBLOCK = 0o0004000
+IN_CLOEXEC = 0o2000000
 
-trap cleanup EXIT INT TERM HUP
+SND_MASK = IN_OPEN | IN_CLOSE_WRITE | IN_CLOSE_NOWRITE | IN_CREATE | IN_DELETE_SELF | IN_MOVE_SELF
+DEV_MASK = IN_CREATE | IN_MOVED_TO
 
-audio_guard_enabled() {
-	if [ -e /run/joan-force-suspend ]; then
-		return 1
-	fi
-	if [ -r "$CONF" ] && grep -qx 'INHIBIT_SUSPEND_ON_AUDIO=0' "$CONF"; then
-		return 1
-	fi
-	return 0
-}
 
-alsa_playback_running() {
-	for st in /proc/asound/card*/pcm*p/sub*/status; do
-		[ -r "$st" ] || continue
-		if grep -q '^state: RUNNING' "$st" 2>/dev/null; then
-			return 0
-		fi
-	done
-	return 1
-}
+def audio_guard_enabled() -> bool:
+    if os.path.exists(FORCE_SUSPEND_FLAG):
+        return False
+    try:
+        with open(CONF_PATH, encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if line.strip() == "INHIBIT_SUSPEND_ON_AUDIO=0":
+                    return False
+    except OSError:
+        pass
+    return True
 
-while :; do
-	if audio_guard_enabled && alsa_playback_running; then
-		grace=3
-		if [ -z "$inh_pid" ] || ! kill -0 "$inh_pid" 2>/dev/null; then
-			release_inhibitor
-			systemd-inhibit \
-				--what=sleep \
-				--who="LG V30 Hi-Fi DAP" \
-				--why="Active ALSA audio playback" \
-				--mode=block \
-				sleep 2147483647 &
-			inh_pid=$!
-		fi
-	elif [ -n "$inh_pid" ]; then
-		if [ "$grace" -gt 0 ]; then
-			grace=$((grace - 1))
-		fi
-		if [ "$grace" -le 0 ]; then
-			release_inhibitor
-		fi
-	fi
-	sleep 2
-done
+
+def alsa_playback_state() -> tuple[bool, bool]:
+    """Return (any_running, any_open) across all ALSA playback substreams."""
+    any_running = False
+    any_open = False
+    for st_path in glob("/proc/asound/card*/pcm*p/sub*/status"):
+        try:
+            with open(st_path, encoding="utf-8", errors="ignore") as fh:
+                head = fh.read(128).strip()
+        except OSError:
+            continue
+        if not head or head == "closed":
+            continue
+        any_open = True
+        if "state: RUNNING" in head:
+            any_running = True
+            break
+    return any_running, any_open
+
+
+def load_libc():
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.inotify_init1.argtypes = [ctypes.c_int]
+        libc.inotify_init1.restype = ctypes.c_int
+        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        libc.inotify_add_watch.restype = ctypes.c_int
+        return libc
+    except Exception:
+        return None
+
+
+def setup_inotify(libc) -> tuple[int, int, int]:
+    if libc is None:
+        return -1, -1, -1
+    try:
+        ifd = libc.inotify_init1(IN_NONBLOCK | IN_CLOEXEC)
+        if ifd < 0:
+            return -1, -1, -1
+        dev_wd = libc.inotify_add_watch(ifd, DEV_DIR, ctypes.c_uint32(DEV_MASK))
+        snd_wd = -1
+        if os.path.isdir("/dev/snd"):
+            snd_wd = libc.inotify_add_watch(ifd, SND_DIR, ctypes.c_uint32(SND_MASK))
+        if dev_wd < 0 and snd_wd < 0:
+            os.close(ifd)
+            return -1, -1, -1
+        return ifd, dev_wd, snd_wd
+    except Exception:
+        return -1, -1, -1
+
+
+def ensure_snd_watch(libc, ifd: int, snd_wd: int) -> int:
+    if libc is None or ifd < 0:
+        return -1
+    if snd_wd >= 0 and not os.path.isdir("/dev/snd"):
+        snd_wd = -1
+    if snd_wd >= 0:
+        return snd_wd
+    if os.path.isdir("/dev/snd"):
+        try:
+            snd_wd = libc.inotify_add_watch(ifd, SND_DIR, ctypes.c_uint32(SND_MASK))
+        except Exception:
+            snd_wd = -1
+    return snd_wd
+
+
+def main() -> int:
+    inh_proc: subprocess.Popen | None = None
+
+    def release_inhibitor() -> None:
+        nonlocal inh_proc
+        if inh_proc is not None:
+            try:
+                inh_proc.terminate()
+                inh_proc.wait(timeout=2)
+            except Exception:
+                try:
+                    inh_proc.kill()
+                except Exception:
+                    pass
+            inh_proc = None
+
+    def acquire_inhibitor() -> None:
+        nonlocal inh_proc
+        if inh_proc is not None and inh_proc.poll() is None:
+            return
+        release_inhibitor()
+        try:
+            inh_proc = subprocess.Popen(
+                [
+                    "systemd-inhibit",
+                    "--what=sleep",
+                    "--who=LG V30 Hi-Fi DAP",
+                    "--why=Active ALSA audio playback",
+                    "--mode=block",
+                    "sleep",
+                    "2147483647",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            inh_proc = None
+
+    stop = False
+    sig_r, sig_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+
+    def on_sig(_signum: int, _frame) -> None:
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, on_sig)
+    signal.signal(signal.SIGINT, on_sig)
+    signal.signal(signal.SIGHUP, on_sig)
+    prev_wakeup_fd = signal.set_wakeup_fd(sig_w, warn_on_full_buffer=False)
+
+    libc = load_libc()
+    ifd, dev_wd, snd_wd = setup_inotify(libc)
+    poller = select.poll()
+    poller.register(sig_r, select.POLLIN)
+    if ifd >= 0:
+        poller.register(ifd, select.POLLIN)
+
+    settle_checks = 0
+    grace_s = 0.0
+
+    try:
+        while not stop:
+            snd_wd = ensure_snd_watch(libc, ifd, snd_wd)
+            running, pcm_open = alsa_playback_state()
+            enabled = audio_guard_enabled()
+
+            if enabled and running:
+                acquire_inhibitor()
+                grace_s = 6.0
+                settle_checks = 0
+                timeout_ms = 6000
+            elif inh_proc is not None:
+                if not enabled or grace_s <= 0.0:
+                    release_inhibitor()
+                    grace_s = 0.0
+                    if enabled and pcm_open:
+                        timeout_ms = 250 if settle_checks > 0 else 3000
+                    else:
+                        timeout_ms = -1 if (snd_wd >= 0 or (dev_wd >= 0 and not os.path.isdir("/dev/snd"))) else 5000
+                else:
+                    grace_s -= 2.0
+                    timeout_ms = 2000
+            elif enabled and pcm_open:
+                # Substream FD is open (e.g. PREPARED/PAUSED before ioctl START):
+                # check rapidly at first, then gently every 3 s until closed or RUNNING.
+                if settle_checks > 0:
+                    settle_checks -= 1
+                    timeout_ms = 250
+                else:
+                    timeout_ms = 3000
+            else:
+                settle_checks = 0
+                # All playback substreams closed: zero timer wakeups in idle standby.
+                can_block = snd_wd >= 0 or (dev_wd >= 0 and not os.path.isdir("/dev/snd"))
+                timeout_ms = -1 if can_block else 5000
+
+            try:
+                events = poller.poll(timeout_ms if timeout_ms >= 0 else None)
+            except InterruptedError:
+                continue
+
+            for fd, _mask in events:
+                if fd == sig_r:
+                    try:
+                        while os.read(sig_r, 256):
+                            pass
+                    except (BlockingIOError, OSError):
+                        pass
+                elif fd == ifd and ifd >= 0:
+                    try:
+                        while True:
+                            buf = os.read(ifd, 4096)
+                            if not buf:
+                                break
+                            off = 0
+                            blen = len(buf)
+                            while off + 16 <= blen:
+                                wd, ev_mask, _cookie, name_len = struct.unpack_from("iIII", buf, off)
+                                off += 16 + name_len
+                                if wd == snd_wd and (ev_mask & (IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF)):
+                                    snd_wd = -1
+                    except (BlockingIOError, OSError):
+                        pass
+                    snd_wd = ensure_snd_watch(libc, ifd, snd_wd)
+                    settle_checks = 4
+    finally:
+        release_inhibitor()
+        try:
+            signal.set_wakeup_fd(prev_wakeup_fd)
+        except Exception:
+            pass
+        for fd in (ifd, sig_r, sig_w):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

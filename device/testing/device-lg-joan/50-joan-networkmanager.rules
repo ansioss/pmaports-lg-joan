@@ -1,18 +1,25 @@
 // SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
 // SPDX-License-Identifier: MIT
-// Allow single-owner wheel/plugdev sessions on mobile touch UIs to manage Wi-Fi
-// connections and trigger clean reboot/power-off from the Plasma Mobile power
-// menu (including when a developer Wi-Fi SSH session is concurrently open).
+// Allow active local physical seat sessions on mobile touch UIs to manage Wi-Fi
+// connections (wheel/network), configure LG V30 Quad-DAC & hardware settings
+// (active local wheel owner only), and trigger clean reboot/power-off from the
+// Plasma Mobile power menu.
 polkit.addRule(function(action, subject) {
+    if (!subject.local || !subject.active) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (action.id === "org.joan.dap.configure" && subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
     if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 &&
-        (subject.isInGroup("wheel") || subject.isInGroup("network") || subject.isInGroup("plugdev"))) {
+        (subject.isInGroup("wheel") || subject.isInGroup("network"))) {
         return polkit.Result.YES;
     }
     if ((action.id === "org.freedesktop.login1.reboot" ||
          action.id === "org.freedesktop.login1.reboot-multiple-sessions" ||
          action.id === "org.freedesktop.login1.power-off" ||
          action.id === "org.freedesktop.login1.power-off-multiple-sessions") &&
-        (subject.isInGroup("wheel") || subject.isInGroup("plugdev"))) {
+        subject.isInGroup("wheel")) {
         return polkit.Result.YES;
     }
 });

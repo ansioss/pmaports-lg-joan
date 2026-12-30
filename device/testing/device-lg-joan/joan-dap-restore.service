@@ -1,0 +1,11 @@
+[Unit]
+Description=Restore LG V30 ESS SABRE ES9218P Quad-DAC User Preferences
+After=pipewire.service wireplumber.service
+ConditionUser=!greetd
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/joan-dap-ctl restore-audio
+
+[Install]
+WantedBy=graphical-session.target

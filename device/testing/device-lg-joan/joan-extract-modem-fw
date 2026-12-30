@@ -1,0 +1,153 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Extract signed Qualcomm MSM8998 / LG V30 firmware (MPSS, WCN3990 wlanmdsp,
+# ADSP, SLPI, Venus, IPA, Adreno A540 zap) directly from the device's own
+# internal UFS factory 'modem' partition into /lib/firmware/updates/.
+#
+# Runs automatically at early boot ONLY if packaged firmware is absent (enabling
+# redistributable blob-free OS images), or on demand by root via '--force'.
+set -eu
+
+UPD_ROOT="/lib/firmware/updates"
+DEST_DIR="$UPD_ROOT/qcom/msm8998/joan"
+PKG_CHECK="/lib/firmware/qcom/msm8998/joan/mba.mbn"
+USR_PKG_CHECK="/usr/lib/firmware/qcom/msm8998/joan/mba.mbn"
+UPD_CHECK="$DEST_DIR/mba.mbn"
+LOCK_FILE="/run/joan-extract-modem-fw.lock"
+FORCE=0
+
+case "${1:-auto}" in
+	--force|force) FORCE=1 ;;
+	auto|"") FORCE=0 ;;
+	*)
+		echo "Usage: $0 [auto|--force]" >&2
+		exit 1
+		;;
+esac
+
+if [ "$(id -u)" -ne 0 ]; then
+	echo "joan-extract-modem-fw: root privileges required" >&2
+	exit 1
+fi
+
+mkdir -p /run
+if command -v flock >/dev/null 2>&1; then
+	exec 9>"$LOCK_FILE"
+	flock -w 30 9 || { echo "joan-extract-modem-fw: lock busy" >&2; exit 1; }
+fi
+
+if [ "$FORCE" = 0 ] && { [ -s "$UPD_CHECK" ] || [ -s "$PKG_CHECK" ] || [ -s "$USR_PKG_CHECK" ]; }; then
+	exit 0
+fi
+
+MODEM_DEV=""
+for candidate in \
+	/dev/disk/by-partlabel/modem \
+	/dev/disk/by-partlabel/modem_a; do
+	if [ -b "$candidate" ]; then
+		real_dev=$(readlink -f "$candidate")
+		# Bind strictly to internal UFS SCSI LUNs (/dev/sd*), never removable mmcblk/loop media.
+		case "$real_dev" in
+			/dev/sd[a-z][0-9]*)
+				MODEM_DEV="$real_dev"
+				break
+				;;
+		esac
+	fi
+done
+
+if [ -z "$MODEM_DEV" ]; then
+	echo "joan-extract-modem-fw: internal UFS modem partition not found; skipping." >&2
+	[ "$FORCE" = 1 ] && exit 1 || exit 0
+fi
+
+MNT=$(mktemp -d /run/joan-modem-mnt.XXXXXX)
+STAGE=""
+cleanup() {
+	umount "$MNT" 2>/dev/null || true
+	rmdir "$MNT" 2>/dev/null || true
+	[ -n "$STAGE" ] && rm -rf "$STAGE" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+mount -t vfat -o ro,nodev,nosuid,noexec,shortname=lower "$MODEM_DEV" "$MNT"
+
+IMG_DIR="$MNT/image"
+if [ ! -s "$IMG_DIR/mba.mbn" ] || [ ! -s "$IMG_DIR/adsp.mdt" ]; then
+	echo "joan-extract-modem-fw: $MODEM_DEV missing non-empty image/{mba.mbn,adsp.mdt}" >&2
+	exit 1
+fi
+
+# Verify ELF magic (0x7f 'E' 'L' 'F') on core signed headers before staging.
+for core in "$IMG_DIR/mba.mbn" "$IMG_DIR/adsp.mdt"; do
+	magic=$(od -An -tx1 -N4 "$core" | tr -d ' \n')
+	if [ "$magic" != "7f454c46" ]; then
+		echo "joan-extract-modem-fw: $core lacks valid ELF header ($magic)" >&2
+		exit 1
+	fi
+done
+
+mkdir -p "$UPD_ROOT/qcom/msm8998"
+STAGE=$(mktemp -d "$UPD_ROOT/qcom/msm8998/.joan-stage.XXXXXX")
+
+copied=0
+for pattern in \
+	"mba.mbn" \
+	"modem.*" \
+	"wlanmdsp.mbn" \
+	"adsp.*" \
+	"slpi*" \
+	"venus.*" \
+	"ipa_fws.*" \
+	"a540_zap.*" \
+	"cpe_9340.*" \
+	"cdsp.*"; do
+	for src in "$IMG_DIR"/$pattern; do
+		[ -f "$src" ] && [ ! -L "$src" ] || continue
+		cp -f "$src" "$STAGE/$(basename "$src")"
+		chmod 0644 "$STAGE/$(basename "$src")"
+		copied=$((copied + 1))
+	done
+done
+
+if [ "$copied" -lt 10 ]; then
+	echo "joan-extract-modem-fw: incomplete firmware set ($copied files); aborting" >&2
+	exit 1
+fi
+
+# If partition ships slpi.mdt without slpi_v2.mdt, provide symlink compatibility.
+if [ ! -e "$STAGE/slpi_v2.mdt" ] && [ -f "$STAGE/slpi.mdt" ]; then
+	for f in "$STAGE"/slpi.*; do
+		[ -f "$f" ] || continue
+		ext=${f##*.}
+		ln -sf "$(basename "$f")" "$STAGE/slpi_v2.$ext"
+	done
+fi
+
+chmod 0755 "$STAGE"
+rm -rf "$DEST_DIR.old"
+if [ -d "$DEST_DIR" ]; then
+	mv "$DEST_DIR" "$DEST_DIR.old"
+fi
+if ! mv "$STAGE" "$DEST_DIR"; then
+	[ -d "$DEST_DIR.old" ] && mv "$DEST_DIR.old" "$DEST_DIR" || true
+	exit 1
+fi
+STAGE=""
+rm -rf "$DEST_DIR.old"
+
+if [ -f "$DEST_DIR/wlanmdsp.mbn" ]; then
+	ln -sfn qcom/msm8998/joan/wlanmdsp.mbn "$UPD_ROOT/wlanmdsp.mbn"
+fi
+for f in "$DEST_DIR"/ipa_fws.*; do
+	[ -f "$f" ] || continue
+	ln -sfn "qcom/msm8998/joan/$(basename "$f")" "$UPD_ROOT/$(basename "$f")"
+done
+for f in "$DEST_DIR"/a540_zap.*; do
+	[ -f "$f" ] || continue
+	ln -sfn "msm8998/joan/$(basename "$f")" "$UPD_ROOT/qcom/$(basename "$f")"
+done
+
+sync
+echo "joan-extract-modem-fw: extracted $copied signed firmware files from $MODEM_DEV into $DEST_DIR"

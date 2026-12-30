@@ -1,0 +1,12 @@
+[Unit]
+Description=LG V30 Automatic 5 GHz Wi-Fi Regulatory Domain Configuration
+After=basic.target wpa_supplicant.service NetworkManager.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/joan-regdomain
+
+[Install]
+WantedBy=multi-user.target

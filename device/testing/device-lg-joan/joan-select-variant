@@ -1,0 +1,136 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Switch LG V30 target Device Tree variant in /etc/deviceinfo without forking
+# (h930, h930ds, us998, h932) and rebuild /boot/boot.img via boot-deploy / mkinitfs.
+set -eu
+
+if [ "$#" -gt 1 ]; then
+	echo "Usage: $0 {status|h930|h930ds|us998|h932}" >&2
+	exit 1
+fi
+
+DEVINFO=/etc/deviceinfo
+SHARE_DEVINFO=/usr/share/deviceinfo/deviceinfo
+LOCK_FILE=/run/joan-select-variant.lock
+VARIANT_RAW=${1:-status}
+
+case "$VARIANT_RAW" in
+	status)
+		if [ -f /usr/share/misc/source_deviceinfo ]; then
+			# shellcheck disable=SC1091
+			. /usr/share/misc/source_deviceinfo
+			printf 'deviceinfo_codename="%s"\ndeviceinfo_dtb="%s"\ndeviceinfo_flash_kernel_on_update="%s"\n' \
+				"${deviceinfo_codename:-}" "${deviceinfo_dtb:-}" "${deviceinfo_flash_kernel_on_update:-}"
+		elif [ -r "$DEVINFO" ]; then
+			grep -E '^deviceinfo_(name|codename|dtb)=' "$DEVINFO" || true
+		fi
+		[ -r /proc/device-tree/model ] && printf 'running_dtb_model="%s"\n' "$(tr -d '\000' </proc/device-tree/model)"
+		exit 0
+		;;
+	h930)
+		VARIANT="h930"
+		DTB="qcom/msm8998-lg-joan-h930"
+		;;
+	h930ds|v30+|plus)
+		VARIANT="h930ds"
+		DTB="qcom/msm8998-lg-joan-h930ds"
+		;;
+	us998|vs996|h931|h933)
+		VARIANT="us998"
+		DTB="qcom/msm8998-lg-joan-us998"
+		;;
+	h932)
+		VARIANT="h932"
+		DTB="qcom/msm8998-lg-joan-h932"
+		;;
+	*)
+		echo "Usage: $0 {status|h930|h930ds|us998|h932}" >&2
+		exit 1
+		;;
+esac
+
+if [ "$(id -u)" -ne 0 ]; then
+	echo "joan-select-variant: ERROR: root privileges required" >&2
+	exit 1
+fi
+
+mkdir -p /run
+if command -v flock >/dev/null 2>&1; then
+	exec 9>"$LOCK_FILE"
+	flock -w 60 9 || { echo "joan-select-variant: ERROR: another DTB update is running" >&2; exit 1; }
+fi
+
+if [ ! -f "/boot/dtbs/$DTB.dtb" ]; then
+	echo "joan-select-variant: ERROR: /boot/dtbs/$DTB.dtb not found in /boot" >&2
+	exit 1
+fi
+
+if ! command -v mkinitfs >/dev/null 2>&1; then
+	echo "joan-select-variant: ERROR: mkinitfs not installed" >&2
+	exit 1
+fi
+
+if [ ! -f "$DEVINFO" ]; then
+	if [ -f "$SHARE_DEVINFO" ]; then
+		cp -f "$SHARE_DEVINFO" "$DEVINFO"
+		chmod 0644 "$DEVINFO"
+	else
+		echo "joan-select-variant: ERROR: neither $DEVINFO nor $SHARE_DEVINFO exists" >&2
+		exit 1
+	fi
+fi
+
+bak=$(mktemp "$DEVINFO.bak.XXXXXX")
+tmp=$(mktemp "$DEVINFO.tmp.XXXXXX")
+backup_ready=0
+committed=0
+cleanup() {
+	rm -f "$tmp"
+	if [ "$backup_ready" -eq 1 ] && [ "$committed" -eq 0 ] && [ -s "$bak" ]; then
+		mv -f "$bak" "$DEVINFO" 2>/dev/null || true
+	else
+		rm -f "$bak"
+	fi
+}
+trap cleanup EXIT
+trap 'cleanup; trap - EXIT INT TERM HUP; exit 130' INT TERM HUP
+
+if ! cp -pf "$DEVINFO" "$bak" || [ ! -s "$bak" ] || ! cmp -s "$DEVINFO" "$bak"; then
+	rm -f "$bak" "$tmp"
+	trap - EXIT INT TERM HUP
+	echo "joan-select-variant: ERROR: failed to create verified backup of $DEVINFO" >&2
+	exit 1
+fi
+backup_ready=1
+
+awk -v dtb="$DTB" '
+	BEGIN { done = 0 }
+	/^deviceinfo_dtb=/ { print "deviceinfo_dtb=\"" dtb "\""; done = 1; next }
+	{ print }
+	END { if (!done) print "deviceinfo_dtb=\"" dtb "\"" }
+' "$DEVINFO" >"$tmp"
+chmod 0644 "$tmp"
+mv -f "$tmp" "$DEVINFO"
+
+if ! mkinitfs; then
+	echo "joan-select-variant: ERROR: mkinitfs failed; restored previous $DEVINFO" >&2
+	exit 1
+fi
+
+committed=1
+rm -f "$bak"
+trap - EXIT INT TERM HUP
+
+FLASH_ACTIVE="false"
+if [ -f /usr/share/misc/source_deviceinfo ]; then
+	# shellcheck disable=SC1091
+	. /usr/share/misc/source_deviceinfo
+	FLASH_ACTIVE=${deviceinfo_flash_kernel_on_update:-false}
+fi
+
+if [ "$FLASH_ACTIVE" = "true" ]; then
+	echo "DTB ${VARIANT} in /boot und Boot-Partition geschrieben (Neustart zum Aktivieren)"
+else
+	echo "DTB ${VARIANT} in /boot/boot.img erzeugt (Boot-Partition unverändert, da flash_kernel_on_update nicht aktiv ist)"
+fi

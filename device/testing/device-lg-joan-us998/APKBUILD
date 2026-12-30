@@ -1,0 +1,31 @@
+# Reference: <https://postmarketos.org/devicepkg>
+# Maintainer: AnsiOSS <ansioss@posteo.de>
+maintainer="AnsiOSS <ansioss@posteo.de>"
+pkgname=device-lg-joan-us998
+pkgdesc="LG V30 (North American US998, VS996, H931, H933, AS998)"
+pkgver=1
+pkgrel=1
+url="https://postmarketos.org"
+license="MIT"
+arch="aarch64"
+options="!check !archcheck"
+depends="
+	device-lg-joan-common
+	firmware-lg-joan-h930
+	linux-lg-joan>=7.3.0-r5
+	postmarketos-base
+"
+makedepends="devicepkg-dev"
+source="deviceinfo"
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+}
+
+sha512sums="
+5a17251aa04e2bdd90784df3f9622280767086a11962fc164b7354e5c884bafe1e8dae0bbb3b8690e739c97d451cb3604cbe8be55810f8d3fdba326082c3d8bf  deviceinfo
+"

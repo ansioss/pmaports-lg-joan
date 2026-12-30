@@ -1,0 +1,693 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Privileged & unprivileged backend controller for LG V30 (joan) ESS SABRE
+# ES9218P Quad-DAC, PMI8998 / IDTP9223 Qi charging, lockscreen mode, volume
+# step, 5 GHz Wi-Fi regulatory domain, SIM-less DAP mode, and DTB variant.
+
+import fcntl
+import json
+import os
+import pathlib
+import pwd
+import subprocess
+import sys
+import tempfile
+
+CONF_PATH = pathlib.Path("/etc/joan-dap.conf")
+LOCK_PATH = "/run/joan-charge-limit.lock"
+PLASMAPARC_SYS = pathlib.Path("/etc/xdg/lg-joan/plasmaparc")
+DEVINFO_PATHS = (
+    pathlib.Path("/etc/deviceinfo"),
+    pathlib.Path("/usr/share/deviceinfo/deviceinfo"),
+)
+DAP_MASK_LIST = pathlib.Path("/var/lib/joan-dap/masked-units")
+
+CONF_DEFAULTS = {
+    "CHARGE_STOP_PCT": "80",
+    "CHARGE_START_PCT": "75",
+    "BYPASS_FORCE": "0",
+    "INHIBIT_SUSPEND_ON_AUDIO": "1",
+    "FREEZE_BG_APPS": "1",
+    "WOWLAN": "1",
+    "BLACKLIST_VENUS": "0",
+    "USE_FTM_MAC": "1",
+    "DAC_FILTER": "5",
+    "DAC_GAIN_PROFILE": "0",
+    "DAC_CLK_GEAR": "1",
+    "DAC_HPA_HIQ": "1",
+    "DAC_HEADROOM": "1",
+    "DAC_DPLL_BW": "2",
+    "DAC_MASTER_TRIM": "40",
+    "VOLUME_STEP_PCT": "4",
+    "WIFI_REGDOM": "AUTO",
+}
+
+FILTER_NAMES = [
+    "Linear Phase Fast Roll-Off",
+    "Linear Phase Slow Roll-Off",
+    "Minimum Phase Fast Roll-Off",
+    "Minimum Phase Slow Roll-Off",
+    "Apodizing Fast Roll-Off 1",
+    "Apodizing Fast Roll-Off 2",
+    "Hybrid Fast Roll-Off",
+    "Brick Wall",
+]
+
+GAIN_NAMES = [
+    "Auto",
+    "Low Impedance (1Vrms)",
+    "High Impedance (2Vrms)",
+    "Aux Line-Out",
+]
+
+MODE_NAMES = [
+    "HiFi",
+    "LowFi",
+    "Low Power Bypass",
+    "Standby",
+]
+
+CLK_GEAR_NAMES = [
+    "Auto",
+    "Full 45.1584 MHz (M/1)",
+]
+
+ES9218P_CONTROLS = [
+    "Headphone Jack Switch",
+    "Detected Impedance Ohms",
+    "DAC DPLL Lock",
+    "DAC Measured Rate mHz",
+    "DAC DPLL Bandwidth",
+    "Headphone Mode",
+    "Headphone Gain Profile",
+    "DAC Digital Filter",
+    "DAC Clock Gear",
+    "DAC High-Q Amp Bias Switch",
+    "DAC Filter Headroom Switch",
+    "Headphone Analog Volume",
+    "DAC Master Trim Volume",
+]
+
+ALLOWED_REGDOMS = {
+    "AUTO", "DE", "AT", "CH", "US", "CA", "GB", "IE", "FR", "NL", "BE", "LU",
+    "IT", "ES", "PT", "PL", "CZ", "SE", "NO", "DK", "FI", "GR", "RO", "HU",
+    "JP", "KR", "TW", "SG", "HK", "AU", "NZ", "BR", "MX",
+}
+
+ALLOWED_VARIANTS = {"h930", "h930ds", "us998", "h932"}
+FORBIDDEN_USERS = {"root", "nobody", "greetd"}
+
+
+def read_sysfs(path: pathlib.Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return ""
+
+
+def load_conf() -> dict[str, str]:
+    cfg = dict(CONF_DEFAULTS)
+    if CONF_PATH.is_file():
+        for raw in CONF_PATH.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            if k in cfg:
+                cfg[k] = v.strip()
+    return cfg
+
+
+def save_conf_locked(updates: dict[str, str]) -> dict[str, str]:
+    os.makedirs("/run", exist_ok=True)
+    with open(LOCK_PATH, "w", encoding="utf-8") as lockf:
+        fcntl.flock(lockf.fileno(), fcntl.LOCK_EX)
+        cfg = load_conf()
+        cfg.update(updates)
+        lines = [
+            "# LG V30 (joan) Hi-Fi Quad-DAC, Power, Battery & Regional Configuration",
+        ]
+        for k in CONF_DEFAULTS:
+            lines.append(f"{k}={cfg[k]}")
+        content = "\n".join(lines) + "\n"
+        fd, tmp_path = tempfile.mkstemp(prefix=".joan-dap.conf.", dir="/etc")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, CONF_PATH)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+        return cfg
+
+
+def query_es9218p_controls() -> dict[str, str]:
+    amixer = "/usr/bin/amixer" if os.path.exists("/usr/bin/amixer") else "amixer"
+    wanted = set(ES9218P_CONTROLS)
+    try:
+        proc = subprocess.run(
+            [amixer, "-c", "0", "contents"],
+            text=True,
+            capture_output=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+
+    result: dict[str, str] = {}
+    cur_name: str | None = None
+    for raw in proc.stdout.splitlines():
+        line = raw.strip()
+        if "name='" in line:
+            part = line.split("name='", 1)[1]
+            cand = part.split("'", 1)[0]
+            cur_name = cand if cand in wanted else None
+        elif cur_name and line.startswith(": values="):
+            val = line.split(": values=", 1)[1].strip()
+            result[cur_name] = val
+            cur_name = None
+    return result
+
+
+def set_alsa_controls(pairs: list[tuple[str, str]]) -> bool:
+    if not pairs:
+        return True
+    amixer = "/usr/bin/amixer" if os.path.exists("/usr/bin/amixer") else "amixer"
+    stdin_cmds = "".join(f"cset name='{name}' {val}\n" for name, val in pairs)
+    try:
+        proc = subprocess.run(
+            [amixer, "-c", "0", "-s"],
+            input=stdin_cmds,
+            text=True,
+            capture_output=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if proc.returncode != 0 or "amixer:" in (proc.stderr or "").lower():
+        return False
+
+    # Read back via 'amixer contents' to confirm every control exists and updated.
+    readback = query_es9218p_controls()
+    for name, want in pairs:
+        got = readback.get(name)
+        if got is None:
+            return False
+        got_first = got.split(",", 1)[0].strip().lower()
+        want_low = want.strip().lower()
+        if want_low in ("on", "off"):
+            if (got_first in ("on", "1")) != (want_low == "on"):
+                return False
+        elif got_first != want_low:
+            return False
+    return True
+
+
+def _validate_desktop_user(entry: pwd.struct_passwd) -> str | None:
+    if 1000 <= entry.pw_uid < 60000 and entry.pw_name not in FORBIDDEN_USERS:
+        return entry.pw_name
+    return None
+
+
+def resolve_caller_user() -> str | None:
+    pk_uid = os.environ.get("PKEXEC_UID")
+    if pk_uid is not None:
+        if not pk_uid.isdigit():
+            return None
+        try:
+            return _validate_desktop_user(pwd.getpwuid(int(pk_uid)))
+        except KeyError:
+            return None
+
+    sudo_uid = os.environ.get("SUDO_UID")
+    if sudo_uid and sudo_uid.isdigit() and int(sudo_uid) > 0:
+        try:
+            name = _validate_desktop_user(pwd.getpwuid(int(sudo_uid)))
+            if name:
+                return name
+        except KeyError:
+            pass
+
+    uid = os.getuid()
+    if uid > 0:
+        try:
+            return _validate_desktop_user(pwd.getpwuid(uid))
+        except KeyError:
+            return None
+
+    for entry in pwd.getpwall():
+        name = _validate_desktop_user(entry)
+        if name:
+            return name
+    return None
+
+
+def parse_int(val: str, default: int = 0) -> int:
+    try:
+        return int(val.split(",", 1)[0].strip())
+    except (ValueError, TypeError):
+        return default
+
+
+def parse_bool(val: str, default: bool = False) -> bool:
+    v = val.split(",", 1)[0].strip().lower()
+    if v in ("on", "1", "true", "yes"):
+        return True
+    if v in ("off", "0", "false", "no"):
+        return False
+    return default
+
+
+def get_power_status() -> dict:
+    ps_root = pathlib.Path("/sys/class/power_supply")
+    batt = {"capacity": 0, "status": "Unknown", "voltage_v": 0.0, "current_ma": 0.0, "temp_c": 0.0}
+    usb = {"online": False, "behaviour": "auto"}
+    qi = {"present": False, "online": False, "status": "Discharging"}
+
+    if ps_root.is_dir():
+        for d in sorted(ps_root.iterdir()):
+            ptype = read_sysfs(d / "type")
+            dname = d.name.lower()
+            if ptype == "Battery" or dname == "qcom-battery":
+                batt["capacity"] = parse_int(read_sysfs(d / "capacity"), 0)
+                batt["status"] = read_sysfs(d / "status") or "Unknown"
+                batt["voltage_v"] = round(parse_int(read_sysfs(d / "voltage_now"), 0) / 1_000_000.0, 3)
+                batt["current_ma"] = round(parse_int(read_sysfs(d / "current_now"), 0) / 1_000.0, 1)
+                t_raw = read_sysfs(d / "temp")
+                if t_raw:
+                    batt["temp_c"] = round(parse_int(t_raw, 0) / 10.0, 1)
+            elif "charger" in dname or dname == "pmi8998-usb":
+                if (d / "online").exists():
+                    usb["online"] = parse_int(read_sysfs(d / "online"), 0) == 1
+                beh = read_sysfs(d / "charge_behaviour")
+                if "[inhibit-charge]" in beh or beh == "inhibit-charge":
+                    usb["behaviour"] = "inhibit-charge"
+                elif beh:
+                    usb["behaviour"] = "auto"
+            elif ptype == "Wireless" or dname.startswith(("idt", "wlc", "wireless")):
+                qi["present"] = True
+                qi["online"] = parse_int(read_sysfs(d / "online"), 0) == 1
+                qi["status"] = read_sysfs(d / "status") or "Discharging"
+
+    return {"battery": batt, "usb": usb, "qi": qi}
+
+
+def get_current_regdom() -> str:
+    iw = "/usr/sbin/iw" if os.path.exists("/usr/sbin/iw") else "iw"
+    try:
+        proc = subprocess.run([iw, "reg", "get"], text=True, capture_output=True, timeout=2, check=False)
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if line.startswith("country ") and ":" in line:
+                return line.split()[1].rstrip(":")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return "00"
+
+
+def get_dtb_variant() -> str:
+    for p in DEVINFO_PATHS:
+        if p.is_file():
+            for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("deviceinfo_dtb="):
+                    val = line.split("=", 1)[1].strip().strip('"')
+                    if val.endswith("-h930ds"):
+                        return "h930ds"
+                    if val.endswith("-us998"):
+                        return "us998"
+                    if val.endswith("-h932"):
+                        return "h932"
+                    if val.endswith("-h930"):
+                        return "h930"
+    model = read_sysfs(pathlib.Path("/proc/device-tree/model")).upper()
+    if "H930DS" in model:
+        return "h930ds"
+    if "US998" in model:
+        return "us998"
+    if "H932" in model:
+        return "h932"
+    return "h930"
+
+
+def build_status() -> dict:
+    cfg = load_conf()
+    alsa = query_es9218p_controls()
+    pwr = get_power_status()
+
+    jack_on = parse_bool(alsa.get("Headphone Jack Switch", "on"), True)
+    ohms = parse_int(alsa.get("Detected Impedance Ohms", "0"), 0) if jack_on else 0
+    rate_mhz = parse_int(alsa.get("DAC Measured Rate mHz", "0"), 0)
+    dpll_lock = parse_bool(alsa.get("DAC DPLL Lock", "off"), False)
+    dpll_bw = parse_int(alsa.get("DAC DPLL Bandwidth", cfg["DAC_DPLL_BW"]), 2)
+    mode_idx = parse_int(alsa.get("Headphone Mode", "3"), 3)
+    gain_idx = parse_int(alsa.get("Headphone Gain Profile", cfg["DAC_GAIN_PROFILE"]), 0)
+    filt_idx = parse_int(alsa.get("DAC Digital Filter", cfg["DAC_FILTER"]), 5)
+    gear_idx = parse_int(alsa.get("DAC Clock Gear", cfg["DAC_CLK_GEAR"]), 1)
+    hiq = parse_bool(alsa.get("DAC High-Q Amp Bias Switch", "on" if cfg["DAC_HPA_HIQ"] == "1" else "off"), True)
+    headroom = parse_bool(alsa.get("DAC Filter Headroom Switch", "on" if cfg["DAC_HEADROOM"] == "1" else "off"), True)
+    avc_step = parse_int(alsa.get("Headphone Analog Volume", "24"), 24)
+    avc_db = avc_step - 24
+
+    if gain_idx == 0 and ohms > 0:
+        if ohms >= 800:
+            gain_label = "Auto → Aux Line-Out"
+        elif ohms >= 60:
+            gain_label = "Auto → HiFi2 (2.0 Vrms)"
+        else:
+            gain_label = "Auto → HiFi1 (1.0 Vrms)"
+    else:
+        gain_label = GAIN_NAMES[gain_idx] if 0 <= gain_idx < len(GAIN_NAMES) else "Auto"
+
+    user_name = resolve_caller_user()
+    lock_mode = "pin"
+    if user_name and os.path.exists("/usr/bin/joan-lock-mode"):
+        try:
+            proc = subprocess.run(
+                ["/usr/bin/joan-lock-mode", "status", user_name],
+                text=True,
+                capture_output=True,
+                timeout=2,
+                check=False,
+            )
+            if proc.stdout.strip() in ("swipe", "pin"):
+                lock_mode = proc.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    boot_summary = ""
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/joan-check-bootloader", "--short"],
+            text=True,
+            capture_output=True,
+            timeout=3,
+            check=False,
+        )
+        boot_summary = proc.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    simless_active = DAP_MASK_LIST.is_file() and DAP_MASK_LIST.stat().st_size > 0
+
+    return {
+        "dac": {
+            "impedance_ohms": ohms,
+            "dpll_locked": dpll_lock,
+            "dpll_bw": dpll_bw,
+            "rate_khz": round(rate_mhz / 1_000_000.0, 1) if rate_mhz > 0 else 0.0,
+            "mode_index": mode_idx,
+            "mode_label": MODE_NAMES[mode_idx] if 0 <= mode_idx < len(MODE_NAMES) else "Standby",
+            "gain_index": gain_idx,
+            "gain_label": gain_label,
+            "filter_index": filt_idx,
+            "filter_label": FILTER_NAMES[filt_idx] if 0 <= filt_idx < len(FILTER_NAMES) else FILTER_NAMES[5],
+            "clk_gear_index": gear_idx,
+            "clk_gear_label": CLK_GEAR_NAMES[gear_idx] if 0 <= gear_idx < len(CLK_GEAR_NAMES) else CLK_GEAR_NAMES[1],
+            "hpa_hiq": hiq,
+            "headroom": headroom,
+            "analog_db": avc_db,
+        },
+        "power": pwr,
+        "config": {
+            "charge_stop_pct": parse_int(cfg["CHARGE_STOP_PCT"], 80),
+            "charge_start_pct": parse_int(cfg["CHARGE_START_PCT"], 75),
+            "bypass_force": cfg["BYPASS_FORCE"] == "1",
+            "volume_step_pct": parse_int(cfg["VOLUME_STEP_PCT"], 4),
+            "wifi_regdom_cfg": cfg["WIFI_REGDOM"],
+            "wifi_regdom_live": get_current_regdom(),
+            "lock_mode": lock_mode,
+            "simless_dap": simless_active,
+            "dtb_variant": get_dtb_variant(),
+            "boot_summary": boot_summary,
+        },
+    }
+
+
+def _migrate_wireplumber_pre_osf_headroom() -> None:
+    if os.geteuid() == 0:
+        return
+    wp_dir = pathlib.Path.home() / ".local/state/wireplumber"
+    marker = wp_dir / ".joan-pre-osf-headroom-v1"
+    sp = wp_dir / "stream-properties"
+    if marker.exists() or not sp.is_file():
+        return
+    try:
+        out_lines = []
+        changed = False
+        for line in sp.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("Output/Audio:application.") and "=" in line:
+                key, raw_json = line.split("=", 1)
+                try:
+                    obj = json.loads(raw_json)
+                    if isinstance(obj, dict) and abs(float(obj.get("volume", 0.0)) - 1.0) < 1e-6:
+                        obj["volume"] = 0.729
+                        vols = obj.get("channelVolumes")
+                        if isinstance(vols, list) and all(abs(float(x) - 1.0) < 1e-6 for x in vols):
+                            obj["channelVolumes"] = [0.729 for _ in vols]
+                        line = f"{key}={json.dumps(obj)}"
+                        changed = True
+                except (ValueError, TypeError):
+                    pass
+            out_lines.append(line)
+        if changed:
+            fd, tmp = tempfile.mkstemp(prefix=".stream-props.", dir=str(wp_dir))
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(out_lines) + "\n")
+            os.replace(tmp, sp)
+            # Sync live running client streams via wpctl so WirePlumber keeps 0.729 in memory.
+            proc = subprocess.run(["/usr/bin/pw-dump"], text=True, capture_output=True, timeout=2, check=False)
+            if proc.returncode == 0 and proc.stdout:
+                for o in json.loads(proc.stdout):
+                    props = o.get("info", {}).get("props", {})
+                    nname = str(props.get("node.name", ""))
+                    if props.get("media.class") == "Stream/Output/Audio" and not nname.startswith("output.loopback."):
+                        vols = o.get("info", {}).get("params", {}).get("Props", [{}])[0].get("channelVolumes", [])
+                        if vols and all(abs(float(v) - 1.0) < 1e-4 for v in vols):
+                            subprocess.run(["/usr/bin/wpctl", "set-volume", str(o["id"]), "0.90"], check=False)
+        marker.write_text("0.729\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def cmd_restore_audio() -> int:
+    cfg = load_conf()
+    filt = parse_int(cfg["DAC_FILTER"], 5)
+    gain = parse_int(cfg["DAC_GAIN_PROFILE"], 0)
+    gear = parse_int(cfg["DAC_CLK_GEAR"], 1)
+    hiq = "on" if cfg["DAC_HPA_HIQ"] == "1" else "off"
+    headroom = "on" if cfg["DAC_HEADROOM"] == "1" else "off"
+    dpll_bw = parse_int(cfg["DAC_DPLL_BW"], 2)
+    master_trim = parse_int(cfg["DAC_MASTER_TRIM"], 40)
+
+    pairs = [
+        ("DAC Digital Filter", str(max(0, min(7, filt)))),
+        ("DAC Clock Gear", str(max(0, min(1, gear)))),
+        ("DAC High-Q Amp Bias Switch", hiq),
+        ("DAC Filter Headroom Switch", headroom),
+        ("DAC DPLL Bandwidth", str(max(1, min(15, dpll_bw)))),
+        ("DAC Master Trim Volume", str(max(0, min(40, master_trim)))),
+    ]
+    if 0 <= gain <= 3:
+        pairs.append(("Headphone Gain Profile", str(gain)))
+    ok = set_alsa_controls(pairs)
+    _migrate_wireplumber_pre_osf_headroom()
+    return 0 if ok else 1
+
+
+def _require_root(action_name: str, require_admin_action: bool = False) -> bool:
+    if os.geteuid() != 0:
+        print(f"joan-dap-ctl: {action_name} requires root privileges", file=sys.stderr)
+        return False
+    if require_admin_action and os.environ.get("PKEXEC_UID") is not None:
+        if os.path.basename(sys.argv[0]) != "joan-dap-admin":
+            print(
+                f"joan-dap-ctl: {action_name} under pkexec requires org.joan.dap.admin (/usr/libexec/joan-dap-admin)",
+                file=sys.stderr,
+            )
+            return False
+    return True
+
+
+def cmd_set_dac(args: list[str]) -> int:
+    if not args:
+        print("joan-dap-ctl: set-dac requires at least one option", file=sys.stderr)
+        return 2
+    if not _require_root("set-dac"):
+        return 1
+    updates: dict[str, str] = {}
+    alsa_pairs: list[tuple[str, str]] = []
+    i = 0
+    while i < len(args):
+        key = args[i]
+        val = args[i + 1] if i + 1 < len(args) else ""
+        if key == "--filter" and val.isdigit() and 0 <= int(val) <= 7:
+            updates["DAC_FILTER"] = val
+            alsa_pairs.append(("DAC Digital Filter", val))
+            i += 2
+        elif key == "--gain" and val.isdigit() and 0 <= int(val) <= 3:
+            updates["DAC_GAIN_PROFILE"] = val
+            alsa_pairs.append(("Headphone Gain Profile", val))
+            i += 2
+        elif key == "--clk-gear" and val in ("0", "1"):
+            updates["DAC_CLK_GEAR"] = val
+            alsa_pairs.append(("DAC Clock Gear", val))
+            i += 2
+        elif key == "--hpa-hiq" and val in ("0", "1"):
+            updates["DAC_HPA_HIQ"] = val
+            alsa_pairs.append(("DAC High-Q Amp Bias Switch", "on" if val == "1" else "off"))
+            i += 2
+        elif key == "--headroom" and val in ("0", "1"):
+            updates["DAC_HEADROOM"] = val
+            alsa_pairs.append(("DAC Filter Headroom Switch", "on" if val == "1" else "off"))
+            i += 2
+        elif key == "--dpll-bw" and val.isdigit() and 1 <= int(val) <= 15:
+            updates["DAC_DPLL_BW"] = val
+            alsa_pairs.append(("DAC DPLL Bandwidth", val))
+            i += 2
+        else:
+            print(f"joan-dap-ctl: invalid set-dac option: {key} {val}", file=sys.stderr)
+            return 2
+
+    if not set_alsa_controls(alsa_pairs):
+        print("joan-dap-ctl: failed to apply or verify ES9218P ALSA controls", file=sys.stderr)
+        return 1
+    if updates:
+        save_conf_locked(updates)
+    return 0
+
+
+def cmd_set_charge_limit(args: list[str]) -> int:
+    if len(args) != 1:
+        return 2
+    if not _require_root("set-charge-limit"):
+        return 1
+    mode = args[0]
+    if mode == "bypass":
+        res = subprocess.run(["/usr/bin/joan-charge-limit", "bypass"], check=False)
+        return res.returncode
+    if mode == "100" or mode == "full":
+        res = subprocess.run(["/usr/bin/joan-charge-limit", "full"], check=False)
+        return res.returncode
+    if mode.isdigit() and 40 <= int(mode) <= 95:
+        res = subprocess.run(["/usr/bin/joan-charge-limit", "limit", mode], check=False)
+        return res.returncode
+    print("joan-dap-ctl: charge limit must be 40..95, 100, or bypass", file=sys.stderr)
+    return 2
+
+
+def cmd_set_lock_mode(args: list[str]) -> int:
+    if len(args) != 1 or args[0] not in ("swipe", "pin"):
+        print("joan-dap-ctl: usage: set-lock-mode {swipe|pin}", file=sys.stderr)
+        return 2
+    if not _require_root("set-lock-mode"):
+        return 1
+    if not os.path.exists("/usr/bin/joan-lock-mode"):
+        print("joan-dap-ctl: joan-lock-mode is only available on Plasma Mobile", file=sys.stderr)
+        return 1
+    user_name = resolve_caller_user()
+    if not user_name:
+        print("joan-dap-ctl: unable to resolve unprivileged desktop user", file=sys.stderr)
+        return 1
+    res = subprocess.run(["/usr/bin/joan-lock-mode", args[0], user_name], check=False)
+    return res.returncode
+
+
+def cmd_set_volume_step(args: list[str]) -> int:
+    if len(args) != 1 or not args[0].isdigit() or int(args[0]) not in (1, 2, 4, 5, 10):
+        print("joan-dap-ctl: volume step must be 1, 2, 4, 5, or 10", file=sys.stderr)
+        return 2
+    if not _require_root("set-volume-step"):
+        return 1
+    step = args[0]
+    save_conf_locked({"VOLUME_STEP_PCT": step})
+    if PLASMAPARC_SYS.parent.is_dir():
+        PLASMAPARC_SYS.write_text(
+            f"[General]\nAudioFeedback=false\nVolumeStep={step}\n",
+            encoding="utf-8",
+        )
+    return 0
+
+
+def cmd_set_regdom(args: list[str]) -> int:
+    if len(args) != 1:
+        return 2
+    if not _require_root("set-regdom"):
+        return 1
+    cc = args[0].strip().upper()
+    if cc not in ALLOWED_REGDOMS:
+        print(f"joan-dap-ctl: unsupported regulatory domain: {cc}", file=sys.stderr)
+        return 2
+    res = subprocess.run(["/usr/libexec/joan-regdomain", cc], check=False)
+    if res.returncode != 0:
+        return res.returncode
+    save_conf_locked({"WIFI_REGDOM": cc})
+    return 0
+
+
+def cmd_set_simless(args: list[str]) -> int:
+    if len(args) != 1 or args[0] not in ("enable", "disable"):
+        return 2
+    if not _require_root("set-simless", require_admin_action=True):
+        return 1
+    res = subprocess.run(["/usr/bin/joan-dap-profile", args[0]], check=False)
+    return res.returncode
+
+
+def cmd_set_variant(args: list[str]) -> int:
+    if len(args) != 1 or args[0] not in ALLOWED_VARIANTS:
+        print("joan-dap-ctl: variant must be h930, h930ds, us998, or h932", file=sys.stderr)
+        return 2
+    if not _require_root("set-variant", require_admin_action=True):
+        return 1
+    res = subprocess.run(["/usr/sbin/joan-select-variant", args[0]], check=False)
+    return res.returncode
+
+
+def main() -> int:
+    if len(sys.argv) < 2 or sys.argv[1] == "status":
+        st = build_status()
+        if "--json" in sys.argv[1:]:
+            print(json.dumps(st, ensure_ascii=False))
+        else:
+            print(json.dumps(st, indent=2, ensure_ascii=False))
+        return 0
+
+    sub = sys.argv[1]
+    rest = sys.argv[2:]
+    if sub == "restore-audio":
+        return cmd_restore_audio()
+    if sub == "set-dac":
+        return cmd_set_dac(rest)
+    if sub == "set-charge-limit":
+        return cmd_set_charge_limit(rest)
+    if sub == "set-lock-mode":
+        return cmd_set_lock_mode(rest)
+    if sub == "set-volume-step":
+        return cmd_set_volume_step(rest)
+    if sub == "set-regdom":
+        return cmd_set_regdom(rest)
+    if sub == "set-simless":
+        return cmd_set_simless(rest)
+    if sub == "set-variant":
+        return cmd_set_variant(rest)
+
+    print(
+        "Usage: joan-dap-ctl {status [--json]|restore-audio|set-dac|set-charge-limit|"
+        "set-lock-mode|set-volume-step|set-regdom|set-simless|set-variant}",
+        file=sys.stderr,
+    )
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

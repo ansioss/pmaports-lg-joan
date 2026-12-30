@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
+# SPDX-License-Identifier: MIT
+# Native KDE Kirigami 6 / Qt6 QML control center ("Quad-DAC & Hardware")
+# for the LG V30 (joan) on postmarketOS Plasma Mobile.
+
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import threading
+
+os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "org.kde.breeze")
+
+from PyQt6.QtCore import QObject, QUrl, pyqtProperty, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtQml import QQmlApplicationEngine
+
+CTL_BIN = "/usr/libexec/joan-dap-ctl"
+ADMIN_BIN = "/usr/libexec/joan-dap-admin"
+PKEXEC_BIN = "/usr/bin/pkexec"
+QML_PATH = "/usr/share/joan-dap/main.qml"
+
+
+class JoanDapBackend(QObject):
+    stateChanged = pyqtSignal()
+    busyChanged = pyqtSignal()
+    toastMessage = pyqtSignal(str)
+    _refreshFinished = pyqtSignal(int, str)
+    _actionFinished = pyqtSignal(str, str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._state: dict = {
+            "dac": {
+                "impedance_ohms": 0,
+                "dpll_locked": False,
+                "dpll_bw": 2,
+                "rate_khz": 0.0,
+                "mode_index": 3,
+                "mode_label": "Standby",
+                "gain_index": 0,
+                "gain_label": "Auto",
+                "filter_index": 5,
+                "filter_label": "Apodizing Fast Roll-Off 2",
+                "clk_gear_index": 1,
+                "clk_gear_label": "Full 45.1584 MHz (M/1)",
+                "hpa_hiq": True,
+                "headroom": True,
+                "analog_db": 0,
+            },
+            "power": {
+                "battery": {
+                    "capacity": 0,
+                    "status": "Unknown",
+                    "voltage_v": 0.0,
+                    "current_ma": 0.0,
+                    "temp_c": 0.0,
+                },
+                "usb": {"online": False, "behaviour": "auto"},
+                "qi": {"present": False, "online": False, "status": "Discharging"},
+            },
+            "config": {
+                "charge_stop_pct": 80,
+                "charge_start_pct": 75,
+                "bypass_force": False,
+                "volume_step_pct": 4,
+                "wifi_regdom_cfg": "AUTO",
+                "wifi_regdom_live": "00",
+                "lock_mode": "pin",
+                "simless_dap": False,
+                "dtb_variant": "h930",
+                "boot_summary": "",
+            },
+        }
+        self._busy = False
+        self._refresh_inflight = False
+        self._action_seq = 0
+        self._refreshFinished.connect(self._on_refresh_finished)
+        self._actionFinished.connect(self._on_action_finished)
+        self.refresh()
+
+    @pyqtProperty("QVariantMap", notify=stateChanged)
+    def state(self) -> dict:
+        return self._state
+
+    @pyqtProperty(bool, notify=busyChanged)
+    def busy(self) -> bool:
+        return self._busy
+
+    def _set_busy(self, val: bool) -> None:
+        if self._busy != val:
+            self._busy = val
+            self.busyChanged.emit()
+
+    def _apply_payload(self, json_payload: str) -> None:
+        if json_payload:
+            try:
+                self._state = json.loads(json_payload)
+                self.stateChanged.emit()
+            except ValueError:
+                pass
+
+    def _on_refresh_finished(self, seq: int, json_payload: str) -> None:
+        self._refresh_inflight = False
+        # Ignore stale background polls started prior to an action.
+        if not self._busy and seq == self._action_seq:
+            self._apply_payload(json_payload)
+
+    def _on_action_finished(self, json_payload: str, toast: str) -> None:
+        self._apply_payload(json_payload)
+        self._set_busy(False)
+        if toast:
+            self.toastMessage.emit(toast)
+
+    def _fetch_status_json(self) -> str:
+        try:
+            proc = subprocess.run(
+                [CTL_BIN, "status", "--json"],
+                text=True,
+                capture_output=True,
+                timeout=4,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return ""
+
+    @pyqtSlot()
+    def refresh(self) -> None:
+        if self._refresh_inflight or self._busy:
+            return
+        self._refresh_inflight = True
+        seq = self._action_seq
+
+        def job() -> None:
+            payload = self._fetch_status_json()
+            self._refreshFinished.emit(seq, payload)
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def _run_privileged(
+        self,
+        args: list[str],
+        ok_msg: str,
+        post_user_fn=None,
+        admin: bool = False,
+        timeout_s: int = 30,
+    ) -> None:
+        if self._busy:
+            return
+        self._action_seq += 1
+        self._set_busy(True)
+        helper = ADMIN_BIN if (admin and os.path.exists(ADMIN_BIN)) else CTL_BIN
+
+        def job() -> None:
+            cmd = [PKEXEC_BIN, helper] + args if os.geteuid() != 0 else [helper] + args
+            toast = ok_msg
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    text=True,
+                    capture_output=True,
+                    timeout=timeout_s,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    err = (proc.stderr or proc.stdout or "Fehler").strip().splitlines()[-1:]
+                    toast = f"Fehler: {err[0] if err else proc.returncode}"
+                else:
+                    out_lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+                    if out_lines and args and args[0] == "set-variant":
+                        toast = out_lines[-1]
+                    if post_user_fn is not None:
+                        post_user_fn()
+            except subprocess.TimeoutExpired:
+                toast = "Fehler: Zeitüberschreitung der Systemaktion"
+            except OSError as exc:
+                toast = f"Fehler: {exc}"
+            payload = self._fetch_status_json()
+            self._actionFinished.emit(payload, toast)
+
+        threading.Thread(target=job, daemon=True).start()
+
+    @pyqtSlot(int)
+    def setDacFilter(self, index: int) -> None:
+        if 0 <= index <= 7:
+            self._run_privileged(["set-dac", "--filter", str(index)], f"Digitalfilter #{index} aktiv")
+
+    @pyqtSlot(int)
+    def setDacGain(self, index: int) -> None:
+        if 0 <= index <= 3:
+            self._run_privileged(["set-dac", "--gain", str(index)], "Verstärkerstufe aktualisiert")
+
+    @pyqtSlot(bool)
+    def setClockGearM1(self, enabled: bool) -> None:
+        self._run_privileged(
+            ["set-dac", "--clk-gear", "1" if enabled else "0"],
+            "45,1584 MHz (M/1) Master-Clock gesetzt" if enabled else "Auto Clock-Gear gesetzt",
+        )
+
+    @pyqtSlot(bool)
+    def setHpaHiQ(self, enabled: bool) -> None:
+        self._run_privileged(
+            ["set-dac", "--hpa-hiq", "1" if enabled else "0"],
+            "High-Q Class-AB Ruhestrom aktualisiert",
+        )
+
+    @pyqtSlot(bool)
+    def setHeadroom(self, enabled: bool) -> None:
+        self._run_privileged(
+            ["set-dac", "--headroom", "1" if enabled else "0"],
+            "Filter-Master-Trim aktualisiert",
+        )
+
+    @pyqtSlot(str)
+    def setChargeLimit(self, mode: str) -> None:
+        label = "USB-Bypass aktiv" if mode == "bypass" else f"Ladelimit {mode}% gesetzt"
+        self._run_privileged(["set-charge-limit", mode], label)
+
+    @pyqtSlot(str)
+    def setLockMode(self, mode: str) -> None:
+        if mode in ("swipe", "pin"):
+            label = "Wisch-Entsperren (ohne PIN) aktiv" if mode == "swipe" else "PIN-Sperrbildschirm aktiv"
+            self._run_privileged(["set-lock-mode", mode], label)
+
+    @pyqtSlot(int)
+    def setVolumeStep(self, step: int) -> None:
+        if step not in (2, 4, 5):
+            return
+
+        def update_user_plasmapa() -> None:
+            cfg_dir = pathlib.Path.home() / ".config"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            kwrite = "/usr/bin/kwriteconfig6"
+            if os.path.exists(kwrite):
+                subprocess.run(
+                    [kwrite, "--file", "plasmaparc", "--group", "General", "--key", "VolumeStep", str(step)],
+                    check=False,
+                )
+            else:
+                pfile = cfg_dir / "plasmaparc"
+                txt = pfile.read_text(encoding="utf-8", errors="ignore") if pfile.is_file() else "[General]\nAudioFeedback=false\n"
+                if re.search(r"^VolumeStep=", txt, re.M):
+                    txt = re.sub(r"^VolumeStep=.*$", f"VolumeStep={step}", txt, count=1, flags=re.M)
+                elif "[General]" in txt:
+                    txt = txt.replace("[General]", f"[General]\nVolumeStep={step}", 1)
+                else:
+                    txt = txt.rstrip() + f"\n[General]\nVolumeStep={step}\n"
+                pfile.write_text(txt, encoding="utf-8")
+
+        self._run_privileged(["set-volume-step", str(step)], f"Lautstärkestufen auf {step}% gesetzt", update_user_plasmapa)
+
+    @pyqtSlot(str)
+    def setRegdom(self, cc: str) -> None:
+        self._run_privileged(["set-regdom", cc], f"5-GHz-WLAN-Region: {cc}")
+
+    @pyqtSlot(bool)
+    def setSimlessDap(self, enabled: bool) -> None:
+        self._run_privileged(
+            ["set-simless", "enable" if enabled else "disable"],
+            "SIM-loser Hi-Fi-DAP-Modus aktiv" if enabled else "Mobilfunk-Dienste reaktiviert",
+            admin=True,
+        )
+
+    @pyqtSlot(str)
+    def setVariant(self, variant: str) -> None:
+        self._run_privileged(
+            ["set-variant", variant],
+            f"Gerätevariante {variant.upper()} aktualisiert",
+            admin=True,
+            timeout_s=90,
+        )
+
+
+def main() -> int:
+    app = QGuiApplication(sys.argv)
+    app.setApplicationName("joan-dap-settings")
+    app.setApplicationDisplayName("Quad-DAC & Hardware")
+    app.setDesktopFileName("org.joan.dap.settings")
+
+    backend = JoanDapBackend()
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("dapBackend", backend)
+
+    qml_file = QML_PATH if os.path.exists(QML_PATH) else str(pathlib.Path(__file__).with_name("joan-dap-main.qml"))
+    engine.load(QUrl.fromLocalFile(qml_file))
+    if not engine.rootObjects():
+        return 1
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

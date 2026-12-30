@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Quad-DAC & Hardware
+Name[de]=Quad-DAC & Hardware
+GenericName=LG V30 Audio & Hardware Settings
+GenericName[de]=LG V30 Audio- & Hardware-Einstellungen
+Comment=Configure ESS SABRE ES9218P Quad-DAC, battery limit, Qi charging and device variant
+Comment[de]=ESS SABRE ES9218P Quad-DAC, Ladelimit, Sperrbildschirm und Modellvariante konfigurieren
+Exec=/usr/bin/joan-dap-settings
+Icon=audio-card
+Terminal=false
+Categories=Settings;HardwareSettings;AudioVideo;Audio;Qt;KDE;
+Keywords=DAC;Quad-DAC;ES9218P;HiFi;Battery;LG V30;
+StartupNotify=true

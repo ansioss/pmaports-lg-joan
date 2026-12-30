@@ -1,25 +1,99 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de>
 # SPDX-License-Identifier: MIT
-# LG V30 (joan): Event-driven touch, power-key & button responsiveness booster.
-# Immediately lifts Silver/Gold/Adreno 540 clocks on touchscreen OR rear Power
-# button press so screen-wake, lockscreen, and gestures respond instantaneously.
+# LG V30 (joan): Zero-idle-wakeup responsiveness & Android-style screen-off
+# power manager:
+#  1. Blocks indefinitely in poll(None) when idle (0 background timer wakeups/h).
+#  2. Uses efficient Android MSM8998 powerhint interaction floors (220 ms touch
+#     at 1.13/1.25 GHz + 342 MHz GPU; 340 ms wake burst on Power key for <0.3 s
+#     instant OLED wake).
+#  3. Listens to kernel NETLINK_KOBJECT_UEVENT (backlight / DRM DPMS) so when
+#     the OLED panel turns off, stray touch boost is disabled, Kryo 280 Gold
+#     cores are capped to 806.4 MHz (letting Silver cores stream Quad-DAC audio
+#     at 300 MHz), and non-audio background GUI apps in app.slice are frozen via
+#     cgroup v2 (cgroup.freeze = 1) and thawed in <1 ms on Power-key wake.
 
+import ctypes
 from glob import glob
+import json
 import os
+import pathlib
 import select
+import signal
+import socket
+import subprocess
 import time
 
-TAIL_SEC = 0.90
+TOUCH_TAIL_SEC = 0.22
+WAKE_TAIL_SEC = 0.34
 
 SILVER_IDLE = "300000"
-SILVER_BOOST = "1670400"
-GOLD_IDLE = "300000"
-GOLD_BOOST = "2208000"
-GPU_IDLE = "257000000"
-GPU_BOOST = "596000097"
+SILVER_TOUCH = "1132800"
+SILVER_WAKE = "1401600"
 
-WANTED_NAMES = ("stmfts", "fts", "pm8941_pwrkey", "pm8941_resin", "volume up", "edge navigation")
+GOLD_IDLE = "300000"
+GOLD_TOUCH = "1248000"
+GOLD_WAKE = "1651200"
+GOLD_SCREEN_OFF_MAX = "806400"
+
+GPU_IDLE = "257000000"
+GPU_TOUCH = "342000000"
+GPU_WAKE = "414000000"
+
+CONF_PATH = "/etc/joan-dap.conf"
+FROZEN_STATE_PATH = "/run/joan-frozen-cgroups"
+NETLINK_KOBJECT_UEVENT = 15
+IN_MOVED_TO = 0x00000080
+IN_CREATE = 0x00000100
+IN_NONBLOCK = 0o0004000
+IN_CLOEXEC = 0o2000000
+
+TOUCH_KEYWORDS = ("stmfts", "fts", "edge navigation")
+POWER_WAKE_KEYWORDS = ("pm8941_pwrkey",)
+PASSIVE_KEY_KEYWORDS = ("pm8941_resin", "volume", "headset", "jack")
+
+PROTECTED_APP_TOKENS = (
+    "dbus",
+    "mmsd",
+    "vvmd",
+    "chatty",
+    "spacebar",
+    "calls",
+    "dialer",
+    "phone",
+    "mpris",
+    "clock",
+    "alarm",
+    "kdeconnect",
+    "ssh-agent",
+    "gcr-ssh",
+    "portal",
+    "feedback",
+    "kwallet",
+    "geoclue",
+    "syncthing",
+    "polkit",
+)
+
+MEDIA_FALLBACK_TOKENS = (
+    "firefox",
+    "brave",
+    "chromium",
+    "mpv",
+    "vlc",
+    "elisa",
+    "amberol",
+    "audiotube",
+    "kasts",
+)
+
+
+def read_sysfs(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
 
 
 def write_sysfs(path: str, val: str) -> None:
@@ -28,6 +102,31 @@ def write_sysfs(path: str, val: str) -> None:
             fh.write(val)
     except OSError:
         pass
+
+
+def freeze_apps_enabled() -> bool:
+    try:
+        with open(CONF_PATH, encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if line.strip() == "FREEZE_BG_APPS=0":
+                    return False
+    except OSError:
+        pass
+    return True
+
+
+def is_screen_off() -> bool:
+    for bl_dir in glob("/sys/class/backlight/*"):
+        bl_pwr = read_sysfs(f"{bl_dir}/bl_power")
+        br = read_sysfs(f"{bl_dir}/brightness")
+        if bl_pwr and bl_pwr != "0":
+            return True
+        if br == "0":
+            return True
+    dpms = read_sysfs("/sys/class/drm/card0-DSI-1/dpms")
+    if dpms and dpms.lower() != "on":
+        return True
+    return False
 
 
 def tune_static() -> None:
@@ -47,93 +146,470 @@ def tune_static() -> None:
             pass
 
 
-def set_boost(active: bool) -> None:
-    write_sysfs(
-        "/sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq",
-        SILVER_BOOST if active else SILVER_IDLE,
-    )
-    write_sysfs(
-        "/sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq",
-        GOLD_BOOST if active else GOLD_IDLE,
-    )
-    write_sysfs(
-        "/sys/class/devfreq/5000000.gpu/min_freq",
-        GPU_BOOST if active else GPU_IDLE,
-    )
+def apply_boost_level(level: int) -> None:
+    """level: 0 = idle (300 MHz), 1 = touch interaction, 2 = screen-wake burst."""
+    if level == 2:
+        s_min, g_min, gpu_min = SILVER_WAKE, GOLD_WAKE, GPU_WAKE
+    elif level == 1:
+        s_min, g_min, gpu_min = SILVER_TOUCH, GOLD_TOUCH, GPU_TOUCH
+    else:
+        s_min, g_min, gpu_min = SILVER_IDLE, GOLD_IDLE, GPU_IDLE
+    write_sysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq", s_min)
+    write_sysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq", g_min)
+    write_sysfs("/sys/class/devfreq/5000000.gpu/min_freq", gpu_min)
 
 
-def open_inputs(poller: select.poll, fds: dict[int, str]) -> None:
-    existing_paths = set(fds.values())
+def alsa_any_pcm_open() -> bool:
+    for st_path in glob("/proc/asound/card*/pcm*p/sub*/status"):
+        st = read_sysfs(st_path)
+        if st and st != "closed":
+            return True
+    return False
+
+
+def get_alsa_playback_pids() -> set[int]:
+    """Identify any process holding an open /dev/snd/pcmC*D*p device descriptor."""
+    pids: set[int] = set()
+    for fd_dir in glob("/proc/[0-9]*/fd"):
+        parts = fd_dir.split("/")
+        if len(parts) < 3 or not parts[2].isdigit():
+            continue
+        pid = int(parts[2])
+        try:
+            entries = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                target = os.readlink(f"{fd_dir}/{entry}")
+            except OSError:
+                continue
+            if target.startswith("/dev/snd/pcmC") and target.endswith("p"):
+                pids.add(pid)
+                break
+    return pids
+
+
+def get_pipewire_audio_pids(uid: int) -> tuple[set[int], bool]:
+    """Return (set of client PIDs owning PipeWire audio streams, query_succeeded)."""
+    rt_dir = f"/run/user/{uid}"
+    if not os.path.exists(f"{rt_dir}/pipewire-0"):
+        return set(), False
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "XDG_RUNTIME_DIR": rt_dir,
+    }
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/pw-dump"],
+            env=env,
+            user=uid,
+            group=uid,
+            text=True,
+            capture_output=True,
+            timeout=1.5,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return set(), False
+        objs = json.loads(proc.stdout)
+    except Exception:
+        return set(), False
+
+    client_pids: dict[int, int] = {}
+    stream_clients: set[int] = set()
+    pids: set[int] = set()
+    for obj in objs:
+        otype = obj.get("type", "")
+        props = obj.get("info", {}).get("props", {})
+        if otype == "PipeWire:Interface:Client":
+            p_str = str(props.get("application.process.id", ""))
+            if p_str.isdigit():
+                client_pids[obj.get("id", -1)] = int(p_str)
+        elif otype == "PipeWire:Interface:Node":
+            mclass = str(props.get("media.class", ""))
+            if mclass.startswith(("Stream/Output/Audio", "Stream/Input/Audio")):
+                p_str = str(props.get("application.process.id", ""))
+                if p_str.isdigit():
+                    pids.add(int(p_str))
+                cid = props.get("client.id")
+                if isinstance(cid, int):
+                    stream_clients.add(cid)
+    for cid in stream_clients:
+        if cid in client_pids:
+            pids.add(client_pids[cid])
+    return pids, True
+
+
+def persist_frozen_state(frozen_set: set[str]) -> None:
+    try:
+        if frozen_set:
+            tmp = f"{FROZEN_STATE_PATH}.tmp"
+            pathlib.Path(tmp).write_text("\n".join(sorted(frozen_set)) + "\n", encoding="utf-8")
+            os.replace(tmp, FROZEN_STATE_PATH)
+        elif os.path.exists(FROZEN_STATE_PATH):
+            os.unlink(FROZEN_STATE_PATH)
+    except OSError:
+        pass
+
+
+def load_persisted_frozen_state() -> set[str]:
+    try:
+        txt = pathlib.Path(FROZEN_STATE_PATH).read_text(encoding="utf-8")
+        return {line.strip() for line in txt.splitlines() if line.strip().endswith("/cgroup.freeze")}
+    except OSError:
+        return set()
+
+
+def freeze_background_apps(frozen_set: set[str]) -> None:
+    if not freeze_apps_enabled():
+        return
+    pcm_active = alsa_any_pcm_open()
+    alsa_pids = get_alsa_playback_pids() if pcm_active else set()
+
+    for user_slice in glob("/sys/fs/cgroup/user.slice/user-*.slice"):
+        base = os.path.basename(user_slice)
+        if not (base.startswith("user-") and base.endswith(".slice")):
+            continue
+        uid_str = base[5:-6]
+        if not uid_str.isdigit():
+            continue
+        uid = int(uid_str)
+        if uid < 1000 or uid >= 60000:
+            continue
+
+        app_slice = f"{user_slice}/user@{uid}.service/app.slice"
+        if not os.path.isdir(app_slice):
+            continue
+
+        pw_pids, pw_ok = get_pipewire_audio_pids(uid)
+        audio_pids = pw_pids | alsa_pids
+
+        for entry in os.listdir(app_slice):
+            if not entry.startswith("app-"):
+                continue
+            if entry.endswith(("@autostart.service", ".slice", ".socket")):
+                continue
+            low = entry.replace("\\x2d", "-").lower()
+            if any(tok in low for tok in PROTECTED_APP_TOKENS):
+                continue
+            if pcm_active and not pw_ok and any(tok in low for tok in MEDIA_FALLBACK_TOKENS):
+                continue
+
+            cg_dir = f"{app_slice}/{entry}"
+            freeze_file = f"{cg_dir}/cgroup.freeze"
+            procs_file = f"{cg_dir}/cgroup.procs"
+            if not os.path.isfile(freeze_file) or not os.path.isfile(procs_file):
+                continue
+            # Do not claim ownership of a cgroup already frozen externally.
+            if freeze_file not in frozen_set and read_sysfs(freeze_file) == "1":
+                continue
+
+            try:
+                cg_pids = {
+                    int(line.strip())
+                    for line in pathlib.Path(procs_file).read_text(encoding="utf-8").splitlines()
+                    if line.strip().isdigit()
+                }
+            except OSError:
+                continue
+
+            if not cg_pids:
+                continue
+            if cg_pids & audio_pids:
+                continue
+
+            write_sysfs(freeze_file, "1")
+            frozen_set.add(freeze_file)
+
+    persist_frozen_state(frozen_set)
+
+
+def thaw_all_apps(frozen_set: set[str]) -> None:
+    for freeze_file in list(frozen_set):
+        write_sysfs(freeze_file, "0")
+    frozen_set.clear()
+    persist_frozen_state(frozen_set)
+
+
+def open_inputs(poller: select.poll, fds: dict[int, tuple[str, str]]) -> None:
+    existing_paths = {info[0] for info in fds.values()}
     for name_path in sorted(glob("/sys/class/input/event*/device/name")):
         try:
             name = open(name_path, encoding="utf-8").read().strip().lower()
-            if any(w in name for w in WANTED_NAMES):
+            kind = ""
+            if any(w in name for w in POWER_WAKE_KEYWORDS):
+                kind = "power"
+            elif any(w in name for w in PASSIVE_KEY_KEYWORDS):
+                kind = "passive"
+            elif any(w in name for w in TOUCH_KEYWORDS):
+                kind = "touch"
+            if kind:
                 ev = name_path.split("/")[4]
                 dev = f"/dev/input/{ev}"
                 if dev not in existing_paths and os.path.exists(dev):
                     fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
                     poller.register(fd, select.POLLIN | select.POLLERR | select.POLLHUP)
-                    fds[fd] = dev
+                    fds[fd] = (dev, kind)
         except OSError:
             pass
 
 
-def main() -> None:
+def setup_input_inotify() -> tuple[object | None, int, int]:
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.inotify_init1.argtypes = [ctypes.c_int]
+        libc.inotify_init1.restype = ctypes.c_int
+        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        libc.inotify_add_watch.restype = ctypes.c_int
+        ifd = libc.inotify_init1(IN_NONBLOCK | IN_CLOEXEC)
+        if ifd < 0:
+            return None, -1, -1
+        dev_wd = libc.inotify_add_watch(ifd, b"/dev", ctypes.c_uint32(IN_CREATE | IN_MOVED_TO))
+        in_wd = -1
+        if os.path.isdir("/dev/input"):
+            in_wd = libc.inotify_add_watch(ifd, b"/dev/input", ctypes.c_uint32(IN_CREATE))
+        if dev_wd < 0 and in_wd < 0:
+            os.close(ifd)
+            return None, -1, -1
+        return libc, ifd, in_wd
+    except Exception:
+        return None, -1, -1
+
+
+def setup_uevent_netlink() -> socket.socket | None:
+    try:
+        sock = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, NETLINK_KOBJECT_UEVENT)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
+        sock.setblocking(False)
+        sock.bind((0, 1))
+        return sock
+    except OSError:
+        return None
+
+
+def main() -> int:
+    gold_hw_max = (
+        read_sysfs("/sys/devices/system/cpu/cpufreq/policy4/cpuinfo_max_freq")
+        or read_sysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq")
+        or "2457600"
+    )
+
+    frozen_cgroups: set[str] = load_persisted_frozen_state()
+    if frozen_cgroups:
+        thaw_all_apps(frozen_cgroups)
     tune_static()
-    set_boost(False)
-    last_renice = time.monotonic()
+    apply_boost_level(0)
+
+    stop = False
+    sig_r, sig_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+
+    def on_sig(_signum: int, _frame) -> None:
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, on_sig)
+    signal.signal(signal.SIGINT, on_sig)
+    signal.signal(signal.SIGHUP, on_sig)
+    prev_wakeup_fd = signal.set_wakeup_fd(sig_w, warn_on_full_buffer=False)
 
     poller = select.poll()
-    fds: dict[int, str] = {}
-    while not fds:
+    poller.register(sig_r, select.POLLIN)
+    fds: dict[int, tuple[str, str]] = {}
+    while not fds and not stop:
         open_inputs(poller, fds)
         if not fds:
-            time.sleep(1.0)
+            time.sleep(0.5)
 
-    boosted = False
-    try:
-        while True:
-            timeout_ms = int(TAIL_SEC * 1000) if boosted else 5000
-            events = poller.poll(timeout_ms)
-            if events:
-                for fd, mask in events:
-                    if mask & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
-                        poller.unregister(fd)
-                        fds.pop(fd, None)
-                        try:
-                            os.close(fd)
-                        except OSError:
-                            pass
-                        continue
-                    try:
-                        while os.read(fd, 4096):
-                            pass
-                    except BlockingIOError:
-                        pass
-                    except OSError:
-                        poller.unregister(fd)
-                        fds.pop(fd, None)
-                        try:
-                            os.close(fd)
-                        except OSError:
-                            pass
-                if not boosted:
-                    set_boost(True)
-                    boosted = True
-                now = time.monotonic()
-                if now - last_renice > 15.0:
-                    tune_static()
-                    open_inputs(poller, fds)
-                    last_renice = now
+    libc, in_ifd, in_wd = setup_input_inotify()
+    if in_ifd >= 0:
+        poller.register(in_ifd, select.POLLIN)
+
+    uev_sock = setup_uevent_netlink()
+    uev_fd = uev_sock.fileno() if uev_sock is not None else -1
+    if uev_fd >= 0:
+        poller.register(uev_fd, select.POLLIN)
+
+    screen_blanked = is_screen_off()
+    if screen_blanked:
+        write_sysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", GOLD_SCREEN_OFF_MAX)
+        freeze_background_apps(frozen_cgroups)
+    else:
+        write_sysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", gold_hw_max)
+
+    boost_level = 0
+    boost_deadline = 0.0
+    wake_grace_until = 0.0
+    last_renice = time.monotonic()
+
+    def sync_display_state(now_ts: float) -> None:
+        nonlocal screen_blanked, boost_level, boost_deadline
+        new_blank = is_screen_off()
+        if new_blank and now_ts < wake_grace_until:
+            return
+        if new_blank != screen_blanked:
+            screen_blanked = new_blank
+            if screen_blanked:
+                if boost_level > 0:
+                    apply_boost_level(0)
+                    boost_level = 0
+                write_sysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", GOLD_SCREEN_OFF_MAX)
+                freeze_background_apps(frozen_cgroups)
             else:
-                if boosted:
-                    set_boost(False)
-                    boosted = False
-                if len(fds) < 3:
+                write_sysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", gold_hw_max)
+                thaw_all_apps(frozen_cgroups)
+                if boost_level < 2:
+                    apply_boost_level(2)
+                    boost_level = 2
+                boost_deadline = max(boost_deadline, now_ts + WAKE_TAIL_SEC)
+
+    try:
+        while not stop:
+            now = time.monotonic()
+            if boost_level > 0 and now >= boost_deadline:
+                apply_boost_level(0)
+                boost_level = 0
+
+            if wake_grace_until > 0.0 and now >= wake_grace_until:
+                wake_grace_until = 0.0
+                sync_display_state(now)
+
+            deadlines: list[float] = []
+            if boost_level > 0:
+                deadlines.append(boost_deadline)
+            if wake_grace_until > 0.0:
+                deadlines.append(wake_grace_until)
+
+            if deadlines:
+                timeout_ms: int | None = max(10, int((min(deadlines) - now) * 1000))
+            else:
+                timeout_ms = None
+
+            try:
+                events = poller.poll(timeout_ms)
+            except InterruptedError:
+                continue
+
+            if not events:
+                continue
+
+            now = time.monotonic()
+            saw_power_key = False
+            saw_passive_key = False
+            saw_touch = False
+            check_display = False
+
+            for fd, mask in events:
+                if fd == sig_r:
+                    try:
+                        while os.read(sig_r, 256):
+                            pass
+                    except (BlockingIOError, OSError):
+                        pass
+                    continue
+
+                if fd == in_ifd:
+                    try:
+                        while os.read(in_ifd, 4096):
+                            pass
+                    except (BlockingIOError, OSError):
+                        pass
+                    if in_wd < 0 and libc is not None and os.path.isdir("/dev/input"):
+                        try:
+                            in_wd = libc.inotify_add_watch(in_ifd, b"/dev/input", ctypes.c_uint32(IN_CREATE))
+                        except Exception:
+                            in_wd = -1
                     open_inputs(poller, fds)
+                    continue
+
+                if fd == uev_fd and uev_sock is not None:
+                    try:
+                        while True:
+                            pkt = uev_sock.recv(16384)
+                            if not pkt:
+                                break
+                            if b"SUBSYSTEM=backlight" in pkt or b"SUBSYSTEM=drm" in pkt:
+                                check_display = True
+                    except (BlockingIOError, OSError):
+                        pass
+                    continue
+
+                if mask & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                    poller.unregister(fd)
+                    fds.pop(fd, None)
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    continue
+
+                info = fds.get(fd)
+                try:
+                    while os.read(fd, 4096):
+                        pass
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    poller.unregister(fd)
+                    fds.pop(fd, None)
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    continue
+
+                if info is not None:
+                    if info[1] == "power":
+                        saw_power_key = True
+                    elif info[1] == "passive":
+                        saw_passive_key = True
+                    else:
+                        saw_touch = True
+
+            # Immediate <1 ms wake path strictly on physical Power key press!
+            if saw_power_key:
+                if screen_blanked or frozen_cgroups:
+                    write_sysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", gold_hw_max)
+                    thaw_all_apps(frozen_cgroups)
+                    screen_blanked = False
+                    wake_grace_until = now + 0.65
+                if boost_level < 2:
+                    apply_boost_level(2)
+                    boost_level = 2
+                boost_deadline = max(boost_deadline, now + WAKE_TAIL_SEC)
+
+            if check_display:
+                sync_display_state(now)
+
+            if (saw_touch or saw_passive_key) and not screen_blanked:
+                if boost_level < 1:
+                    apply_boost_level(1)
+                    boost_level = 1
+                boost_deadline = max(boost_deadline, now + TOUCH_TAIL_SEC)
+                if now - last_renice > 30.0:
+                    tune_static()
+                    last_renice = now
     finally:
-        set_boost(False)
+        apply_boost_level(0)
+        write_sysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", gold_hw_max)
+        thaw_all_apps(frozen_cgroups)
+        try:
+            signal.set_wakeup_fd(prev_wakeup_fd)
+        except Exception:
+            pass
+        for fd in (in_ifd, sig_r, sig_w):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        if uev_sock is not None:
+            try:
+                uev_sock.close()
+            except OSError:
+                pass
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

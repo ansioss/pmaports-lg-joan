@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 AnsiOSS <ansioss@posteo.de> -->
+<!-- SPDX-License-Identifier: MIT -->
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>LG V30 Mainline Project</vendor>
+  <action id="org.joan.dap.configure">
+    <description>Configure LG V30 Quad-DAC, Battery Limit, Lock Mode and Wi-Fi Region</description>
+    <message>Authentication is required to update LG V30 hardware settings.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/joan-dap-ctl</annotate>
+  </action>
+  <action id="org.joan.dap.admin">
+    <description>Switch LG V30 Boot Device Tree Variant or Mask Cellular System Services</description>
+    <message>Administrator authentication is required to change the boot Device Tree or cellular service profile.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/joan-dap-admin</annotate>
+  </action>
+</policyconfig>
