@@ -3,7 +3,7 @@
 maintainer="Lance <Gero3977@gmail.com>"
 pkgname=alsa-ucm-conf-lg-joan
 pkgver=1.0
-pkgrel=21
+pkgrel=22
 pkgdesc="ALSA UCM profile for the LG V30 (joan) sound card"
 url="https://github.com/ShapeShifter499/lg-v30-joan-pmos-packages"
 arch="noarch"
@@ -47,10 +47,10 @@ package() {
 }
 
 sha512sums="
-1a6bbb0f7d1a9337fff21f14122bdb8b52632d79ffed01c7d32c412d932558ca2eeeaf553943d8faf58a796dad1597ec4b05617fbba60e821dc4b57dc88cd1a0  joan.conf
+894ac23cb652c56561dee287963479051315a1b6f6972bb989f0ded1659889ec0a559fef5b2f8f79d02139cc13936f09f2f6da22b241dd6365241cf9371a2ecf  joan.conf
 e337276c8a18bca8efc2ec970fb791b7bb784a6b368130fe4b920e4e2cfd34ecff961bdd71f21f25b787861df6cc279bab4012e286ce99d80348aa4d90ab435d  HiFi.conf
 633b249f985e6579d1691c87a934a9b3aa942c89e012ac8db8d3f54f85fbceb9caf64821d58085d7228d4c6656132f717339219df428814de303d0d0cf66dcc2  HiFi-devices.conf
 2eac231f9b684f29d5f2d8299cded7a47d2c2429cb4db66cfbebc115372079a3a02dfcd9fda9d57232f6b2ce35bcc5823175c2831e8e7afc0c471c57dd357938  VoiceCall.conf
-09a380e1750465fac7284479bfd68dfcfc45c914697bf1ca620903b2be332e2a8b62c5ac67e81a47620f7077f707a1aaf5c7201d64cbb8070e7bb25191c15b64  56-joan-hifi-headphones.conf
+42eb35eebd1cfa4524f21229d7156695bc2432dbe5504be1d6359c2b748fd0bc3fcebae8bedc54dcc2dfc26989e03bfd60ff0b2e694411ac5bc3624a09e29ffb  56-joan-hifi-headphones.conf
 58199880acf2efe3e2e78e53d49b67373e60c09217b5cbed5e3c6db48b5d51cf026d980879f3682406c3de494d31927c04df3b682dd600bd33464204aba7433c  57-joan-no-pro-audio.conf
 "
