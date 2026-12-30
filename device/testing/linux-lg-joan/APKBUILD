@@ -4,18 +4,19 @@
 # GPU/UFS/SDHCI/QMP-PHY drivers built in, and pmOS's kconfigcheck
 # "community" requirements applied. The one gap is "hardening": CFI needs a
 # Clang/LLVM build, which this kernel is not (yet).
+# Contributor: AnsiOSS <ansioss@posteo.de>
 maintainer="Lance <Gero3977@gmail.com>"
 _flavor="lg-joan"
-_dtb="qcom/msm8998-lg-joan"   # must match deviceinfo_dtb
+_dtb="qcom/msm8998-lg-joan"   # base DTB stem (+ -h930/-h932/-us998 variants)
 pkgname=linux-$_flavor
 pkgver=7.3.0
-pkgrel=0
-_commit=7e1b7f6aef13356bd9ee8fe867b911d0afd37433
+pkgrel=4
+_commit=379c91150a7909d67f04b5e88ef2128b217b9540
 pkgdesc="Mainline kernel for the LG V30 (joan)"
 arch="aarch64"
 _carch="arm64"
 _config="config-$_flavor.$arch"
-url="https://github.com/ShapeShifter499/linux-lg-v30-joan"
+url="https://github.com/ansioss/linux-lg-joan"
 license="GPL-2.0-only"
 provides="linux-lge-joan=$pkgver-r$pkgrel"
 replaces="linux-lge-joan"
@@ -46,7 +47,10 @@ makedepends="
 	elfutils-dev
 	findutils
 	flex
+	gmp-dev
 	linux-headers
+	mpc1-dev
+	mpfr-dev
 	openssl-dev
 	pahole
 	perl
@@ -54,13 +58,14 @@ makedepends="
 	python3
 	xz
 	zlib-dev
+	zstd
 "
 
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
 	$_config
 "
-builddir="$srcdir/linux-lg-v30-joan-$_commit"
+builddir="$srcdir/linux-lg-joan-$_commit"
 
 prepare() {
 	default_prepare
@@ -89,6 +94,12 @@ package() {
 	# "No space left on device" and the package is left unchanged.
 	install -Dm644 "$builddir/arch/$_carch/boot/dts/${_dtb}.dtb" \
 		"$pkgdir/boot/dtbs/${_dtb}.dtb"
+	local _variant _vdtb
+	for _variant in h930 h932 us998; do
+		_vdtb="${_dtb}-${_variant}.dtb"
+		install -Dm644 "$builddir/arch/$_carch/boot/dts/${_vdtb}" \
+			"$pkgdir/boot/dtbs/${_vdtb}"
+	done
 	rm -f "$pkgdir"/lib/modules/*/build "$pkgdir"/lib/modules/*/source
 
 	install -D "$builddir/include/config/kernel.release" \
@@ -96,6 +107,6 @@ package() {
 }
 
 sha512sums="
-0a0f29843436fadb6fecbd70c3021502deb90b17deaaef7f51c9482b9fcf91a5cbff709d4f9d1cc6d265ba8c8dc1ec9b65ba328fccec24402e7645c95fe62d2d  linux-lg-joan-7e1b7f6aef13356bd9ee8fe867b911d0afd37433.tar.gz
+06ec1feea7fd63cdc5f625814e1e15a64b96f427de8b8e33746c93c4ec813e51b5817ac35395f41b7c9720293c28e3a9ada033c4e9bd3d526fdb6fb8f5623350  linux-lg-joan-379c91150a7909d67f04b5e88ef2128b217b9540.tar.gz
 682b6cb9ef9eaedc64b598a1b783f22f6ddd017cfe74882371fb8db822260c178dc2a9fde1cb797ff68e8b63e53a85f6baf537af3314c174a80cebd896699bf8  config-lg-joan.aarch64
 "
